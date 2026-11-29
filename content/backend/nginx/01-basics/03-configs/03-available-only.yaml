@@ -1,0 +1,22 @@
+title: "Сайт не включился"
+type: quiz
+kind: single
+difficulty: 1
+pitfall: "Nginx на Ubuntu читает только sites-enabled — файл в sites-available без ссылки не подключён."
+statement: |
+  Для промо-сайта создали файл `/etc/nginx/sites-available/promo` и сделали `sudo systemctl reload nginx` — ошибок нет. Но `curl -H "Host: promo.example" http://localhost/` по-прежнему показывает чужую страницу. В `nginx.conf`:
+  ```nginx
+  http {
+      include /etc/nginx/conf.d/*.conf;
+      include /etc/nginx/sites-enabled/*;
+  }
+  ```
+  В чём дело?
+options:
+  - "Нужен `restart` вместо `reload`"
+  - "Nginx не подключает `sites-available`: нужна ссылка `sudo ln -s /etc/nginx/sites-available/promo /etc/nginx/sites-enabled/` и снова `reload`"
+  - "Файл должен называться `promo.conf`"
+  - "Новый сайт начинает работать через несколько минут"
+answer: [1]
+explanation: |
+  `include` подключает только то, что в `sites-enabled` и `conf.d`. Файл в `sites-available` Nginx не видит — отсюда и «ошибок нет»: проверять было нечего. Расширение `.conf` нужно только для `conf.d/*.conf`; в `sites-enabled/*` подключается любой файл. После ссылки — `nginx -t` и `reload`.

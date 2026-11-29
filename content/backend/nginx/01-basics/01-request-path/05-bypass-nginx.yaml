@@ -1,0 +1,58 @@
+title: "Мимо Nginx"
+type: exercise
+difficulty: 2
+pitfall: "Проверка мимо Nginx — запрос на адрес из proxy_pass (и --bind Gunicorn), а не на привычный 8000 «по памяти»."
+statement: |
+  Нужно понять, жив ли Gunicorn магазина сам по себе. Отправьте запрос на главную страницу **прямо в Gunicorn, мимо Nginx**. Последней командой выведите заголовки его ответа.
+
+  Где слушает Gunicorn на этом сервере, узнайте сами — порт здесь не 8000.
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: "import os\n"
+    /srv/shop/venv/bin/gunicorn: {content: "#!/srv/shop/venv/bin/python3\n", mode: '755'}
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8002 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location / {
+                proxy_pass http://127.0.0.1:8002;
+            }
+        }
+      owner: root
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    nginx: {active: true, enabled: true}
+    gunicorn: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - output_matches: '^Server: gunicorn'
+      fail: "Последняя команда должна показать заголовки ответа от самого Gunicorn (Server: gunicorn). Ответ с Server: nginx пришёл через Nginx; адрес Gunicorn — в proxy_pass сайта или в sudo ss -tlnp."
+solution: |
+  cat /etc/nginx/sites-available/shop
+  curl -I http://127.0.0.1:8002/
+hints:
+  - "Куда Nginx пересылает запросы? Это написано в `proxy_pass` сайта `shop` — или посмотрите `sudo ss -tlnp`."
+  - "`curl -I http://127.0.0.1:8002/`."
+explanation: |
+  Адрес второго участка берут из конфига, а не по памяти: `proxy_pass http://127.0.0.1:8002` и `--bind 127.0.0.1:8002` в unit-файле должны совпадать. Ответ с `Server: gunicorn` значит, что Gunicorn и Django живы. Если бы через Nginx при этом был 502, искали бы ошибку в связке — например, в `proxy_pass` остался старый порт.

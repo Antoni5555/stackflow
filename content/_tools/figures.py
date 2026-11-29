@@ -4746,6 +4746,80 @@ def maintenance_fig():
     f.save(out(DK4 / "06-maintenance" / "img" / "maintenance.svg"))
 
 
+NG1 = ROOT / "nginx" / "01-basics"
+
+
+def request_path_fig():
+    f = Figure(880, 330, "Путь запроса: Nginx отвечает сам или передаёт запрос в Gunicorn")
+    f.box(20, 120, 120, 60, "браузер", "box", "cs", rx=8)
+    f.arrow("M140 150H196")
+    f.text(150, 140, "DNS", "s")
+    f.box(200, 20, 660, 250, "", "box2")
+    f.text(216, 46, "сервер магазина", "t")
+    f.box(216, 110, 170, 80, "Nginx|:80, :443", "acc", "onacc")
+    f.arrow("M386 130L436 95")
+    f.box(440, 60, 190, 50, "/static/, /media/ → файлы", "ok", "cs", rx=8)
+    f.arrow("M386 170H436")
+    f.box(440, 150, 190, 60, "Gunicorn|127.0.0.1:8000", "box", "cs")
+    f.arrow("M630 180H676")
+    f.box(680, 150, 160, 60, "Django", "box", "cs")
+    f.arrow("M760 210V226")
+    f.box(680, 228, 160, 34, "PostgreSQL", "box", "cs", rx=6)
+    f.text(20, 300, "Снаружи открыт только Nginx; Gunicorn слушает 127.0.0.1 — до него доходят лишь запросы от Nginx.", "s")
+    f.save(out(NG1 / "01-request-path" / "img" / "request-path.svg"))
+
+
+def nginx_gunicorn_fig():
+    f = Figure(880, 300, "Nginx держит соединения, Gunicorn выполняет Python")
+    f.box(20, 20, 400, 220, "", "ok")
+    f.text(36, 46, "Nginx: 2 воркера", "t")
+    f.box(36, 64, 168, 34, "воркер 1", "acc", "onacc", rx=6)
+    f.box(236, 64, 168, 34, "воркер 2", "acc", "onacc", rx=6)
+    f.text(36, 128, "каждый — тысячи соединений:", "s")
+    f.text(36, 152, "ждёт события (epoll), не блокируется", "s")
+    f.text(36, 184, "медленный клиент не держит воркер", "s")
+    f.text(36, 208, "статика, HTTPS, буферизация", "s")
+    f.arrow("M420 130H466")
+    f.box(470, 20, 390, 220, "", "box2")
+    f.text(486, 46, "Gunicorn: --workers 3", "t")
+    for i in range(3):
+        f.box(486 + i * 124, 64, 112, 34, f"воркер {i + 1}", "box", "cs", rx=6)
+    f.text(486, 128, "каждый — один запрос за раз:", "s")
+    f.text(486, 152, "Python + Django + запросы в БД", "s")
+    f.text(486, 184, "медленный клиент напрямую", "s")
+    f.text(486, 208, "занял бы воркер целиком", "errt")
+    f.text(20, 276, "WSGI — договор «как Python-приложение получает запрос»: Gunicorn говорит с Django через него.", "s")
+    f.save(out(NG1 / "02-nginx-gunicorn" / "img" / "nginx-gunicorn.svg"))
+
+
+def nginx_configs_fig():
+    f = Figure(880, 330, "Nginx читает nginx.conf, а сайты — по include из sites-enabled")
+    f.box(20, 20, 300, 230, "", "box2")
+    f.text(36, 46, "/etc/nginx/nginx.conf", "t")
+    f.text(36, 78, "user www-data;", "cs")
+    f.text(36, 102, "http {", "cs")
+    f.text(56, 126, "include sites-enabled/*;", "cs")
+    f.text(36, 150, "}", "cs")
+    f.text(36, 190, "http → server → location", "s")
+    f.arrow("M320 125H366")
+    f.box(370, 20, 220, 230, "", "box")
+    f.text(386, 46, "sites-enabled/", "t")
+    f.box(386, 64, 188, 34, "shop →", "acc", "onacc", rx=6)
+    f.box(386, 110, 188, 34, "default →", "box", "cs", rx=6)
+    f.text(386, 180, "только ссылки:", "s")
+    f.text(386, 204, "что включено", "s")
+    f.arrow("M574 81H626")
+    f.box(630, 20, 230, 230, "", "box")
+    f.text(646, 46, "sites-available/", "t")
+    f.box(646, 64, 198, 34, "shop", "box", "cs", rx=6)
+    f.box(646, 110, 198, 34, "default", "box", "cs", rx=6)
+    f.box(646, 156, 198, 34, "promo (выключен)", "box", "cs", rx=6)
+    f.text(646, 222, "сами настройки", "s")
+    f.text(20, 290, "Правка → sudo nginx -t → sudo systemctl reload nginx. Битый конфиг: reload откажет, сайт живёт на старом;", "s")
+    f.text(20, 312, "restart с битым конфигом — Nginx остановится и не запустится.", "errt")
+    f.save(out(NG1 / "03-configs" / "img" / "nginx-configs.svg"))
+
+
 if __name__ == "__main__":
     for build in (traceback_anatomy, names_to_values, string_indices, delivery_elif, while_loop,
                   sets_venn, nested_order, copy_modes, comprehension_anatomy,
@@ -4810,6 +4884,7 @@ if __name__ == "__main__":
                   instructions_fig, optimize_fig,
                   publish_fig, compose_fig, healthcheck_fig,
                   volumes_env_fig, dev_compose_fig, stack_fig,
-                  maintenance_fig):
+                  maintenance_fig,
+                  request_path_fig, nginx_gunicorn_fig, nginx_configs_fig):
         build()
     print("ok")

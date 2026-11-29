@@ -1,0 +1,54 @@
+title: "Строка 11"
+type: fix
+difficulty: 2
+pitfall: "Пропущенную «;» Nginx замечает только на следующей строке — ошибку ищут на указанной строке и выше."
+statement: |
+  После правки конфига магазина:
+  ```
+  $ sudo nginx -t
+  nginx: [emerg] unexpected "}" in /etc/nginx/sites-enabled/shop:11
+  nginx: configuration file /etc/nginx/nginx.conf test failed
+  ```
+  На строке 11 стоит обычная закрывающая скобка, и с ней всё в порядке. Найдите настоящую ошибку и исправьте конфиг.
+files:
+  shop: |
+    server {
+        listen 80;
+        server_name shop.example localhost;
+
+        location /static/ {
+            alias /srv/shop/static/;
+        }
+
+        location / {
+            proxy_pass http://127.0.0.1:8000
+        }
+    }
+check:
+  type: rules
+  rules:
+    - must_match: '^\s*proxy_pass\s+http://127\.0\.0\.1:8000/?\s*;'
+      fail: "Посмотрите строку выше указанной: у директивы proxy_pass нет «;» в конце — Nginx считает «}» её аргументом."
+    - must_match: '^\s*alias\s+/srv/shop/static/\s*;'
+      fail: "Директиву alias для /static/ менять не нужно — верните alias /srv/shop/static/;"
+    - must_not_match: '^\s*proxy_pass[^;\n]*$'
+      fail: "Строка с proxy_pass по-прежнему без «;»."
+solution:
+  shop: |
+    server {
+        listen 80;
+        server_name shop.example localhost;
+
+        location /static/ {
+            alias /srv/shop/static/;
+        }
+
+        location / {
+            proxy_pass http://127.0.0.1:8000;
+        }
+    }
+hints:
+  - "Директива кончается только на «;». Если её нет, что Nginx прочитает следующим словом этой директивы?"
+  - "Строка 10: `proxy_pass http://127.0.0.1:8000;`."
+explanation: |
+  Без `;` директива `proxy_pass` не закончилась, и Nginx читает дальше — до `}` на строке 11. Скобка посреди директивы и есть «unexpected». Поэтому ошибку ищут на указанной строке и строкой выше. После исправления — `sudo nginx -t` (`test is successful`) и `sudo systemctl reload nginx`.

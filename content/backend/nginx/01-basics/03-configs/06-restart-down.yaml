@@ -1,0 +1,71 @@
+title: "Сайт лёг после restart"
+type: exercise
+difficulty: 2
+pitfall: "Почему Nginx не стартует, пишет журнал службы: файл и строка ошибки в конфиге."
+statement: |
+  Коллега поправил конфиг магазина и выполнил `sudo systemctl restart nginx` — сайт перестал открываться. Узнайте, почему Nginx не запускается, исправьте конфиг и запустите Nginx. Сайт магазина должен открываться.
+setup:
+  cwd: /home/shop
+  files:
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+      owner: root
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+  services:
+    gunicorn: {active: true, enabled: true}
+    nginx: {active: false, enabled: true}
+  links: {/etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop}
+check:
+  type: state
+  expect:
+    - service: nginx
+      active: true
+      fail: "Nginx не запущен. Попробуйте sudo systemctl start nginx — причину отказа покажет systemctl status nginx или sudo journalctl -xeu nginx."
+    - path: /etc/nginx/sites-enabled/shop
+      link_to: /etc/nginx/sites-available/shop
+      fail: "Сайт магазина выключен — ссылку sites-enabled/shop удалять нельзя, нужно исправить сам конфиг."
+    - path: /etc/nginx/sites-available/shop
+      contains: 'proxy_pass\s+http://127\.0\.0\.1:8000;\s*\n\s*\}\s*\n\s*\}'
+      fail: "В конфиге магазина не закрыт блок server: после location / нужна ещё одна «}»."
+solution: |
+  echo "}" | sudo tee -a /etc/nginx/sites-available/shop
+  sudo systemctl start nginx
+hints:
+  - "Запустите Nginx и посмотрите, что пишет `systemctl status nginx`: там файл и номер строки."
+  - "`unexpected end of file, expecting \"}\"` — не закрыт блок. Допишите скобку: `echo \"}\" | sudo tee -a /etc/nginx/sites-available/shop` (или в `sudo nano`), затем `sudo systemctl start nginx`."
+explanation: |
+  `restart` сначала остановил Nginx, а запуститься с битым конфигом он не смог. В журнале — `nginx: [emerg] unexpected end of file, expecting "}" in /etc/nginx/sites-enabled/shop:12`: файл кончился, а блок `server` не закрыт. Путь указан через `sites-enabled` — так Nginx подключил файл, правим его в `sites-available`. Сделай коллега `nginx -t` и `reload`, сайт бы не падал: `reload` с ошибкой оставляет старый конфиг.

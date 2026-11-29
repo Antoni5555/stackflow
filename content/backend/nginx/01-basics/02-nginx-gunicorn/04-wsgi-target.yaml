@@ -1,0 +1,19 @@
+title: "config.wsgi:application"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Gunicorn запускает не manage.py, а WSGI-функцию application из модуля проекта — путь «модуль:объект»."
+statement: |
+  Unit-файл Gunicorn магазина:
+  ```ini
+  ExecStart=/srv/shop/venv/bin/gunicorn --workers 3 --bind 127.0.0.1:8000 config.wsgi:application
+  ```
+  Что означает `config.wsgi:application`?
+options:
+  - "Имя сервиса systemd, к которому подключиться"
+  - "Объект `application` из модуля `config/wsgi.py` — WSGI-функция, которую Gunicorn вызывает на каждый запрос"
+  - "Команду `manage.py`, которую Gunicorn выполнит при старте"
+  - "Адрес, на котором слушает Django"
+answer: [1]
+explanation: |
+  Формат — `модуль:объект`. В `config/wsgi.py` Django создаёт `application = get_wsgi_application()`: это WSGI-функция `application(environ, start_response)`. Gunicorn импортирует модуль (из `WorkingDirectory=/srv/shop`, поэтому `config.wsgi` находится) и вызывает функцию для каждого запроса. Адрес задаёт `--bind`, и он относится к Gunicorn, а не к Django.

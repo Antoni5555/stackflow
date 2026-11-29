@@ -1,0 +1,19 @@
+title: "reload или restart"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "С битым конфигом reload отказывает и сайт живёт на старом, а restart останавливает Nginx — и он не запускается."
+statement: |
+  Администратор поправил конфиг магазина и случайно удалил последнюю `}`. Проверку `nginx -t` он не запускал. Что будет с сайтом после каждой из команд?
+  ```bash
+  sudo systemctl reload nginx    # вариант А
+  sudo systemctl restart nginx   # вариант Б
+  ```
+options:
+  - "А и Б: сайт работает на новом конфиге — Nginx сам допишет скобку"
+  - "А: `Job for nginx.service failed`, сайт работает на старом конфиге. Б: Nginx остановится и не запустится — сайт лежит"
+  - "А: сайт упадёт. Б: Nginx восстановит прошлый конфиг из резервной копии"
+  - "А и Б: сайт лежит, пока не исправят конфиг"
+answer: [1]
+explanation: |
+  При `reload` master-процесс сначала разбирает новый конфиг. Ошибка — и он остаётся со старыми воркерами, а systemd пишет `Reload failed`, причину видно в `systemctl status nginx`: `[emerg] unexpected end of file, expecting "}"`. `restart` сначала останавливает Nginx, а запуск с битым конфигом не проходит — порт 80 никто не слушает, `curl: (7) Failed to connect`. Поэтому правило: `nginx -t`, затем `reload`.

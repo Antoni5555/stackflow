@@ -1,0 +1,47 @@
+- title: Кто ответил
+  text: |
+    Запросите главную страницу через Nginx и выведите только строку `Server` из заголовков ответа.
+  answer: |
+    Ответ:
+    ```bash
+    curl -sI http://localhost/ | grep Server
+    ```
+    Результат:
+    ```
+    Server: nginx/1.24.0 (Ubuntu)
+    ```
+    Снаружи всегда отвечает Nginx, даже когда страницу собрал Django. Напрямую в `127.0.0.1:8000` было бы `Server: gunicorn`.
+- title: Статика мимо Django
+  text: |
+    Убедитесь, что стили отдаёт сам Nginx: запросите `/static/css/main.css` через Nginx и напрямую в Gunicorn и сравните коды ответа.
+  answer: |
+    Ответ:
+    ```bash
+    curl -s -o /dev/null -w '%{http_code}\n' http://localhost/static/css/main.css
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/static/css/main.css
+    ```
+    Результат:
+    ```
+    200
+    404
+    ```
+    `-o /dev/null` выбрасывает тело, `-w '%{http_code}'` печатает только код. Django без `DEBUG` статику не отдаёт — её читает с диска Nginx.
+- title: Что записал Nginx
+  text: |
+    Остановите Gunicorn, сделайте запрос через Nginx и найдите в журналах Nginx две записи о нём: в `access.log` и в `error.log`. Потом запустите Gunicorn обратно.
+  answer: |
+    Ответ:
+    ```bash
+    sudo systemctl stop gunicorn
+    curl -sI http://localhost/ | head -n 1
+    tail -n 1 /var/log/nginx/access.log
+    sudo tail -n 1 /var/log/nginx/error.log
+    sudo systemctl start gunicorn
+    ```
+    Результат (`error.log` сокращён):
+    ```
+    HTTP/1.1 502 Bad Gateway
+    127.0.0.1 - - [29/Nov/2026:15:19:08 +0300] "HEAD / HTTP/1.1" 502 0 "-" "curl/8.5.0"
+    2026/11/29 15:19:08 [error] 1206#1206: *1 connect() failed (111: Connection refused) while connecting to upstream, upstream: "http://127.0.0.1:8000/", ...
+    ```
+    `access.log` говорит, что случилось (502), `error.log` — почему (некому принять соединение на 8000).

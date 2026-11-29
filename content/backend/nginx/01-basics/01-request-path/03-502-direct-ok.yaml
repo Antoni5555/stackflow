@@ -1,0 +1,25 @@
+title: "Напрямую работает, через Nginx — 502"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Если Gunicorn отвечает напрямую, а Nginx даёт 502, — Nginx стучится не туда: адрес в proxy_pass не совпадает с --bind."
+statement: |
+  На сервере магазина:
+  ```
+  $ curl -I http://127.0.0.1:8000/
+  HTTP/1.1 200 OK
+  Server: gunicorn
+
+  $ curl -I http://localhost/
+  HTTP/1.1 502 Bad Gateway
+  Server: nginx/1.24.0 (Ubuntu)
+  ```
+  Где искать причину?
+options:
+  - "В коде Django: view главной страницы падает с ошибкой"
+  - "В конфиге сайта Nginx: `proxy_pass` ведёт на другой адрес или порт, чем слушает Gunicorn"
+  - "В PostgreSQL: Django не может подключиться к базе"
+  - "Nginx не запущен"
+answer: [1]
+explanation: |
+  Напрямую Gunicorn отвечает 200 — значит, он сам, Django и база в порядке (иначе был бы 500 и от Gunicorn). Nginx жив — 502 написал именно он. Сломан участок между ними: Nginx подключается не туда. В `error.log` будет `connect() failed (111: Connection refused) while connecting to upstream` с адресом, на который он стучался, — сравните его с `--bind` в unit-файле Gunicorn.

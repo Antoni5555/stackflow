@@ -1,0 +1,22 @@
+title: "До Django доходит не всё"
+type: quiz
+kind: multiple
+difficulty: 1
+pitfall: "Статику и медиа Nginx отдаёт сам с диска — в Django попадают только адреса, ушедшие в proxy_pass."
+statement: |
+  В конфиге сайта магазина:
+  ```nginx
+  location /static/ { alias /srv/shop/static/; }
+  location /media/  { alias /srv/shop/media/; }
+  location /        { proxy_pass http://127.0.0.1:8000; }
+  ```
+  Какие запросы дойдут до Django?
+options:
+  - "`/static/css/main.css`"
+  - "`/catalog/?page=2`"
+  - "`/media/products/42.jpg`"
+  - "`/admin/login/`"
+  - "`/api/orders/`"
+answer: [1, 3, 4]
+explanation: |
+  Nginx выбирает `location` по началу адреса. `/static/…` и `/media/…` он читает с диска сам — Django о них даже не узнает, поэтому фото и стили не нагружают Python. Всё остальное попадает в `location /` и уходит через `proxy_pass` в Gunicorn, а тот вызывает Django.

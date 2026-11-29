@@ -1,0 +1,50 @@
+- title: Какие сайты включены
+  text: |
+    Выведите список включённых сайтов Nginx и файлы, на которые они ссылаются.
+  answer: |
+    Ответ:
+    ```bash
+    ls -l /etc/nginx/sites-enabled/
+    ```
+    Результат:
+    ```
+    total 0
+    lrwxrwxrwx 1 root root 34 Nov 29 15:19 default -> /etc/nginx/sites-available/default
+    lrwxrwxrwx 1 root root 31 Nov 29 15:19 shop -> /etc/nginx/sites-available/shop
+    ```
+    Стрелка `->` показывает цель ссылки. Сайт без ссылки здесь выключен, даже если его файл лежит в `sites-available`.
+- title: Выключить заглушку
+  text: |
+    Выключите сайт `default` (страницу «Welcome to nginx!»), не удаляя его настройки, и примените изменение без остановки Nginx.
+  answer: |
+    Ответ:
+    ```bash
+    sudo rm /etc/nginx/sites-enabled/default
+    sudo systemctl reload nginx
+    ls /etc/nginx/sites-available/
+    ```
+    Результат последней команды:
+    ```
+    default  shop
+    ```
+    Удалили только ссылку — файл в `sites-available` остался, вернуть сайт можно новым `ln -s`. На настоящем сервере перед `reload` — `sudo nginx -t`.
+- title: Сломать и не уронить
+  text: |
+    Допишите в конец конфига магазина лишнюю строку `}` и сделайте `reload`. Работает ли сайт? Потом уберите строку и снова сделайте `reload`.
+  answer: |
+    Ответ:
+    ```bash
+    echo "}" | sudo tee -a /etc/nginx/sites-available/shop
+    sudo systemctl reload nginx
+    curl -s http://localhost/ | grep title
+    sudo sed -i '$d' /etc/nginx/sites-available/shop
+    sudo systemctl reload nginx
+    ```
+    Результат первых трёх команд:
+    ```
+    }
+    Job for nginx.service failed.
+    See "systemctl status nginx.service" and "journalctl -xeu nginx.service" for details.
+    <head><meta charset="utf-8"><title>Магазин</title></head>
+    ```
+    `reload` отказал, но сайт работает на старом конфиге. В `systemctl status nginx` — `unexpected "}"`. `sed -i '$d'` удаляет последнюю строку файла.
