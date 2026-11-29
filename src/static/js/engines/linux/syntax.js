@@ -18,7 +18,7 @@ export class ShellSyntaxError extends SyntaxError {
 }
 
 /** Конец $(…): индекс после закрывающей скобки (с учётом вложенных скобок и кавычек). */
-function substEnd(text, start, line) {
+export function substEnd(text, start, line) {
   let depth = 1;
   let i = start;
   while (i < text.length) {
@@ -43,9 +43,18 @@ function substEnd(text, start, line) {
   throw new ShellSyntaxError("unexpected EOF while looking for matching `)'", line);
 }
 
+/** $((…)) или $(…) с позиции at: [часть слова, индекс после]. */
+function dollarParen(text, at, quote, line) {
+  const close = substEnd(text, at + 2, line);
+  if (text.startsWith('$((', at) && text[close - 2] === ')') {
+    return [{ text: text.slice(at + 3, close - 2), quote, arith: true }, close];
+  }
+  return [{ text: text.slice(at + 2, close - 1), quote, subst: true }, close];
+}
+
 /**
  * Текст → токены: {word: [{text, quote, subst?}], line} | {op, line}.
- * quote — '', "'" или '"'; subst — часть $(…) (text — команда внутри).
+ * quote — '', "'" или '"'; subst — часть $(…) (text — команда внутри); arith — $((…)).
  * Перевод строки — оператор '\n'. Возвращает {tokens, lines} (lines — номер строки в конце).
  */
 export function tokenize(text) {
@@ -95,8 +104,8 @@ export function tokenize(text) {
       continue;
     }
     if (text.startsWith('$(', i)) {
-      const close = substEnd(text, i + 2, line);
-      push({ text: text.slice(i + 2, close - 1), quote: '', subst: true });
+      const [part, close] = dollarParen(text, i, '', line);
+      push(part);
       countLines(i, close);
       i = close;
       continue;
@@ -138,8 +147,8 @@ export function tokenize(text) {
           j += 2;
         } else if (text.startsWith('$(', j)) {
           flush();
-          const close = substEnd(text, j + 2, line);
-          push({ text: text.slice(j + 2, close - 1), quote: '"', subst: true });
+          const [part, close] = dollarParen(text, j, '"', line);
+          push(part);
           pushed = true;
           j = close;
         } else if (text[j] === '`') {

@@ -129,6 +129,17 @@ describe('процессы: ps, pgrep, kill, pkill, top', () => {
     assert.equal(run(sh, 'pgrep -f report.py').code, 1);
     assert.equal(run(sh, 'pkill nosuch').code, 1);
   });
+
+  it('pgrep -c — число процессов (0 и код 1, если нет); nproc — 2 ядра', () => {
+    const sh = shell(SERVER);
+    assert.deepEqual(run(sh, 'pgrep -c gunicorn'), { out: '3\n', err: '', code: 0 });
+    assert.equal(run(sh, 'pgrep -fc gunicorn').out, '3\n');
+    assert.deepEqual(run(sh, 'pgrep -c nosuch'), { out: '0\n', err: '', code: 1 });
+    assert.equal(run(sh, 'nproc').out, '2\n');
+    assert.equal(run(sh, 'nproc --ignore=5').out, '1\n');
+    assert.match(run(sh, 'nproc -x').err, /invalid option -- 'x'/);
+    assert.equal(run(sh, 'nproc foo').code, 1);
+  });
 });
 
 describe('systemctl и journalctl', () => {

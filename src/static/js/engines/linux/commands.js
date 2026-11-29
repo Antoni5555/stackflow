@@ -1117,6 +1117,31 @@ const whoami = {
   run: ({ fs }) => ok(`${fs.user}\n`),
 };
 
+// учебный сервер — 2 ядра (как в top: %Cpu(s) делится на два)
+const CPUS = 2;
+
+const nproc = {
+  help: `nproc — сколько ядер процессора доступно (на учебном сервере ${CPUS}).
+  nproc --all          все ядра
+  nproc --ignore=1     на 1 меньше (но не меньше 1)`,
+  run({ args }) {
+    let ignore = 0;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === '--all') continue;
+      const value = arg.startsWith('--ignore=') ? arg.slice(9) : arg === '--ignore' ? args[(i += 1)] : null;
+      if (value === null) {
+        const what = arg.startsWith('--') ? `unrecognized option '${arg}'`
+          : arg.startsWith('-') && arg.length > 1 ? `invalid option -- '${arg[1]}'` : `extra operand ‘${arg}’`;
+        return fail(`nproc: ${what}\nTry 'nproc --help' for more information.\n`);
+      }
+      if (value === undefined || !/^\d+$/.test(value)) return fail(`nproc: invalid number: ‘${value ?? ''}’\n`);
+      ignore = Number(value);
+    }
+    return ok(`${Math.max(CPUS - ignore, 1)}\n`);
+  },
+};
+
 const id = {
   help: 'id [пользователь] — номер пользователя и его группы.',
   run({ fs, args }) {
@@ -1548,7 +1573,7 @@ const help = {
   текст:      echo head tail wc grep sort uniq cut sed tee
   поиск:      find du df
   права:      chmod chown chgrp whoami id groups sudo
-  процессы:   ps pgrep kill pkill top
+  процессы:   ps pgrep kill pkill top nproc
   сервисы:    systemctl journalctl crontab
   сеть:       ss curl ping hostname
   пакеты:     apt
@@ -1565,7 +1590,7 @@ export const COMMANDS = {
   pwd, cd, ls, cat, echo, mkdir, touch, rm, rmdir, cp, mv, ln,
   head, tail, wc, grep, sort, uniq, cut, sed, tee, find, du, df,
   chmod, chown, chgrp, whoami, id, groups, sudo,
-  ps, kill, pkill, pgrep, top, systemctl, journalctl, crontab,
+  ps, kill, pkill, pgrep, top, nproc, systemctl, journalctl, crontab,
   ss, curl, ping, hostname, ssh, scp,
   tar, gzip, gunzip: gzip,
   date, dirname: dirnameCommand, basename: basenameCommand, which, export: exportCommand, unset, env, bash, sh: bash, source, '.': source, history, clear, nano,

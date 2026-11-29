@@ -173,6 +173,25 @@ describe('ls и символические ссылки — как в Ubuntu 24.
   });
 });
 
+describe('арифметика $((…)) — как в bash', () => {
+  it('числа, переменные, $(…) внутри, порядок действий', () => {
+    const sh = shell();
+    assert.equal(run(sh, 'echo $(( $(nproc) * 2 + 1 ))').out, '5\n');
+    assert.equal(run(sh, 'n=3; echo $((n+1)) $(($n*2)) "$((2**10))"').out, '4 6 1024\n');
+    assert.equal(run(sh, 'echo $((7/2)) $((7%3)) $((-3+1)) $(( (1+2)*3 )) $((5 > 3)) $((1 && 0))').out, '3 1 -2 9 1 0\n');
+    assert.equal(run(sh, 'i=0; i=$((i+1)); i=$((i+1)); echo $i').out, '2\n');
+  });
+
+  it('ошибка — сообщение bash, строка дальше не выполняется, код 1', () => {
+    const sh = shell();
+    assert.deepEqual(run(sh, 'echo $(( 7 / 0 )); echo after'), {
+      out: '', err: 'bash: 7 / 0 : division by 0 (error token is "0 ")\n', code: 1, action: null,
+    });
+    assert.equal(run(sh, 'echo $((2 +))').err, 'bash: 2 +: syntax error: operand expected (error token is "+")\n');
+    assert.equal(run(sh, 'echo $((2 3))').err, 'bash: 2 3: syntax error in expression (error token is "3")\n');
+  });
+});
+
 describe('перенаправления и конвейеры', () => {
   it('>, >>, 2>, 2>&1, /dev/null, <', () => {
     const sh = shell(SHOP);

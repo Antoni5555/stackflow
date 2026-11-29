@@ -6,11 +6,99 @@
 import { COMMANDS } from './commands.js';
 import { FsError, HOME, VirtualFS, normalize } from './fs.js';
 import { globToRegExp } from './glob.js';
-import { Parser, ShellSyntaxError, parseAll, tokenize } from './syntax.js';
+import { Parser, ShellSyntaxError, parseAll, substEnd, tokenize } from './syntax.js';
 
 const MAX_SCRIPT_DEPTH = 10;
 const MAX_LOOP = 10000;
 const VARIABLE = /\$(\?|#|@|\*|[0-9]|\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)/g;
+
+class ArithError extends Error {}
+
+/** Ошибка в $((…)): bash бросает всю строку (в скрипте — весь скрипт), код 1. text — готовое сообщение. */
+class ArithAbort {
+  constructor(text) {
+    this.text = text;
+  }
+}
+
+/** Вычислить арифметику bash (целые числа). value(имя) — значение переменной без $. */
+function evalArithmetic(text, value) {
+  const found = [...text.matchAll(/\d+|[A-Za-z_]\w*|\*\*|<=|>=|==|!=|&&|\|\||[-+*/%()<>!]|\S/g)];
+  const tokens = found.map((match) => match[0]);
+  // «error token» у bash — остаток исходного текста с этой лексемы
+  const rest = (k) => text.slice(found[Math.max(Math.min(k, found.length - 1), 0)]?.index ?? text.length);
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const error = () => new ArithError(`syntax error: operand expected (error token is "${rest(pos < tokens.length ? pos : pos - 1)}")`);
+  const LEVELS = [['||'], ['&&'], ['==', '!='], ['<', '>', '<=', '>='], ['+', '-'], ['*', '/', '%']];
+  const apply = (op, a, b) => {
+    if ((op === '/' || op === '%') && b === 0n) throw new ArithError(`division by 0 (error token is "${rest(pos - 1)}")`);
+    switch (op) {
+      case '||': return BigInt(Boolean(a || b));
+      case '&&': return BigInt(Boolean(a && b));
+      case '==': return BigInt(a === b);
+      case '!=': return BigInt(a !== b);
+      case '<': return BigInt(a < b);
+      case '>': return BigInt(a > b);
+      case '<=': return BigInt(a <= b);
+      case '>=': return BigInt(a >= b);
+      case '+': return a + b;
+      case '-': return a - b;
+      case '*': return a * b;
+      case '/': return a / b;
+      default: return a % b;
+    }
+  };
+  const unary = () => {
+    const token = peek();
+    if (token === '-' || token === '+' || token === '!') {
+      pos += 1;
+      const operand = unary();
+      return token === '-' ? -operand : token === '!' ? BigInt(!operand) : operand;
+    }
+    return power();
+  };
+  const primary = () => {
+    const token = peek();
+    if (token === undefined) throw error();
+    pos += 1;
+    if (token === '(') {
+      const result = binary(0);
+      if (peek() !== ')') throw error();
+      pos += 1;
+      return result;
+    }
+    if (/^\d+$/.test(token)) return BigInt(token);
+    if (/^[A-Za-z_]/.test(token)) {
+      const raw = String(value(token)).trim();
+      return /^-?\d+$/.test(raw) ? BigInt(raw) : 0n;
+    }
+    pos -= 1;
+    throw error();
+  };
+  function power() {
+    const base = primary();
+    if (peek() === '**') {
+      pos += 1;
+      return base ** unary();
+    }
+    return base;
+  }
+  function binary(level) {
+    if (level === LEVELS.length) return unary();
+    let left = binary(level + 1);
+    while (LEVELS[level].includes(peek())) {
+      const op = tokens[pos];
+      pos += 1;
+      left = apply(op, left, binary(level + 1));
+    }
+    return left;
+  }
+  if (!tokens.length) return 0n;
+  const result = binary(0);
+  if (pos < tokens.length) throw new ArithError(`syntax error in expression (error token is "${rest(pos)}")`);
+  return result;
+}
 
 /** exit N: прерывает скрипт, $(…), ( … ) или bash -c с кодом N. */
 export class ExitSignal {
@@ -206,7 +294,11 @@ export class Shell {
       });
     };
     parts.forEach((part, index) => {
-      if (part.subst) {
+      if (part.arith) {
+        const value = this.arithmetic(part.text);
+        if (part.quote) add(value, true);
+        else addSplit(value);
+      } else if (part.subst) {
         const value = this.substitute(part.text);
         if (part.quote) add(value, true);
         else addSplit(value);
@@ -246,6 +338,31 @@ export class Shell {
       const matches = this.glob(field.pattern);
       return matches.length ? matches : [field.text];
     });
+  }
+
+  /**
+   * $((…)): целочисленная арифметика bash — + - * / % **, скобки, сравнения, && ||;
+   * внутри $(…), $ПЕРЕМЕННАЯ и имя без $. Ошибка — ArithAbort: строка дальше не выполняется.
+   */
+  arithmetic(expr) {
+    let text = '';
+    for (let i = 0; i < expr.length;) {
+      if (expr.startsWith('$(', i)) {
+        const close = substEnd(expr, i + 2, 0);
+        text += this.substitute(expr.slice(i + 2, close - 1));
+        i = close;
+      } else {
+        text += expr[i];
+        i += 1;
+      }
+    }
+    text = this.expandVars(text);
+    try {
+      return String(evalArithmetic(text, (name) => this.env[name] ?? ''));
+    } catch (e) {
+      if (!(e instanceof ArithError)) throw e;
+      throw new ArithAbort(`${this.errPrefix()}${text.trimStart()}: ${e.message}\n`);
+    }
   }
 
   /** $(…): команда в оболочке-потомке; результат — её вывод без \n в конце. */
@@ -319,6 +436,12 @@ export class Shell {
     try {
       this.execList(list, chunks);
     } catch (e) {
+      if (e instanceof ArithAbort) {
+        this.status = 1;
+        chunks.push({ text: `${this.substErr}${e.text}`, err: true });
+        this.substErr = '';
+        return { chunks, action: this.action };
+      }
       if (!(e instanceof ExitSignal)) throw e;
       this.status = e.code;
       // exit во вложенной оболочке (docker exec -it … bash) — назад в оболочку сервера
@@ -364,6 +487,9 @@ export class Shell {
         chunks.push({ text: message, err: true });
       } else if (e instanceof ExitSignal) {
         this.status = e.code;
+      } else if (e instanceof ArithAbort) {
+        this.status = 1;
+        chunks.push({ text: e.text, err: true });
       } else throw e;
     } finally {
       this.scriptName = savedName;
@@ -557,7 +683,7 @@ export class Shell {
         : stage.words.flatMap((word) => this.expandWord(word));
       opened = this.openRedirects(stage.redirects, stdin);
     } catch (e) {
-      if (e instanceof ExitSignal || e instanceof FsError) throw e;
+      if (e instanceof ExitSignal || e instanceof FsError || e instanceof ArithAbort) throw e;
       this.status = 1;
       return { shown: [{ text: `bash: ${e.message}\n`, err: true }] };
     }

@@ -881,12 +881,13 @@ function matchProcs(ctx, name, args) {
   let full = false;
   let user = null;
   let pattern = null;
-  const flags = { l: false, a: false };
+  const flags = { l: false, a: false, c: false };
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '-u') user = args[(i += 1)];
-    else if (/^-[flaxe]+$/.test(arg) && !/^-\d/.test(arg)) {
+    else if (/^-[flaxec]+$/.test(arg) && !/^-\d/.test(arg)) {
       if (arg.includes('f')) full = true;
+      if (arg.includes('c')) flags.c = true;
       if (arg.includes('l')) flags.l = true;
       if (arg.includes('a')) flags.a = true;
     } else if (!arg.startsWith('-')) pattern = arg;
@@ -906,10 +907,12 @@ export const pgrep = {
   help: `pgrep имя — номера процессов по имени.
   -a   с командой целиком
   -f   искать по всей строке команды (pgrep -f manage.py)
+  -c   сколько таких процессов (pgrep -c gunicorn)
   -u   только процессы пользователя`,
   run(ctx) {
     const found = matchProcs(ctx, 'pgrep', ctx.args);
     if (found.error) return found.error;
+    if (found.flags.c) return { out: `${found.procs.length}\n`, err: '', code: found.procs.length ? 0 : 1 };
     if (!found.procs.length) return { out: '', err: '', code: 1 };
     return ok(found.procs.map((proc) => (found.flags.a ? `${proc.pid} ${proc.cmd}` : found.flags.l ? `${proc.pid} ${proc.comm}` : String(proc.pid))).join('\n') + '\n');
   },
