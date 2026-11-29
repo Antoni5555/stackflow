@@ -1,0 +1,15 @@
+title: "500 или 504"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Из двух таймаутов срабатывает меньший: Gunicorn с --timeout 30 убивает воркер раньше, чем Nginx дождётся своих 60 секунд."
+statement: |
+  Gunicorn запущен с настройками по умолчанию (`--timeout 30`), в Nginx `proxy_read_timeout` не задан (60 с). Выгрузка заказов считается 45 секунд. Что получит пользователь и где будет запись об ошибке?
+options:
+  - "504 от Nginx, `upstream timed out` в `/var/log/nginx/error.log`"
+  - "500, `[CRITICAL] WORKER TIMEOUT` в `journalctl -u gunicorn`"
+  - "Выгрузку: 45 секунд меньше 60"
+  - "502, `connect() failed` в `error.log`"
+answer: [1]
+explanation: |
+  Через 30 секунд главный процесс Gunicorn считает воркер зависшим, убивает его и отвечает 500. Nginx получил ответ — для него всё в порядке, в `error.log` пусто. Причину видно в журнале Gunicorn: `WORKER TIMEOUT`, затем `Booting worker` — запуск замены. Чтобы выгрузка прошла, поднимают оба таймаута: `--timeout` и `proxy_read_timeout` — или выносят работу в фоновую задачу.

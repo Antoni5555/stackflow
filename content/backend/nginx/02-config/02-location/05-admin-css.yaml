@@ -1,0 +1,92 @@
+title: "Админка без стилей"
+type: exercise
+difficulty: 2
+pitfall: "Регулярное выражение перебивает префикс /static/, а настройки соседних location не складываются: на запрос работает один блок."
+statement: |
+  Чтобы браузеры кэшировали стили и скрипты, коллега добавил в конфиг магазина блок `location ~* \.(css|js)$` с заголовком `Cache-Control`. После этого все CSS и JS сайта отвечают 404, и админка Django открылась без оформления. Статика собрана `collectstatic` в `/srv/shop/staticfiles/`.
+
+  Почините статику так, чтобы стили отдавались **и** с заголовком `Cache-Control: public, max-age=86400`. Последней командой покажите заголовки стилей админки:
+  ```
+  curl -I http://localhost/static/admin/css/base.css
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/staticfiles/;
+            }
+
+            location ~* \.(css|js)$ {
+                root /srv/shop/staticfiles;
+                add_header Cache-Control "public, max-age=86400";
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/staticfiles/admin/css/base.css: |
+      body { margin: 0; }
+    /srv/shop/staticfiles/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '^HTTP/1\.1 200 OK'
+      fail: "Последняя команда — curl -I http://localhost/static/admin/css/base.css — должна получить 200. Где Nginx искал файл, видно в sudo tail -n 1 /var/log/nginx/error.log."
+    - output_matches: '^Content-Type: text/css'
+      fail: "Ответ пришёл не от файла стилей. Последней командой нужен curl -I http://localhost/static/admin/css/base.css."
+    - output_matches: '^Cache-Control: public, max-age=86400'
+      fail: "Стили отдаются, но без Cache-Control. На запрос работает один location — заголовок нужен в том блоке, который отдаёт статику."
+solution: |
+  sudo sed -i 's|    location /static/ {|    location ^~ /static/ {\n        add_header Cache-Control "public, max-age=86400";|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -I http://localhost/static/admin/css/base.css
+hints:
+  - "`sudo tail -n 1 /var/log/nginx/error.log` покажет путь, по которому Nginx искал файл. Через какой `location` собран этот путь?"
+  - "Регулярное выражение перебивает обычный префикс. Префикс с `^~` — нет. А заголовок из блока с регулярным выражением в `^~ /static/` не попадёт — его нужно написать и там."
+  - "Например: `location ^~ /static/ { alias /srv/shop/staticfiles/; add_header Cache-Control \"public, max-age=86400\"; }` — затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  Регулярное `~* \.(css|js)$` побеждало `location /static/`, и путь собирался через `root`: `/srv/shop/staticfiles` + `/static/admin/css/base.css` = `/srv/shop/staticfiles/static/admin/css/base.css` — такого файла нет. `^~` у префикса отключает проверку регулярных для `/static/`, а `add_header` приходится писать в самом блоке: на запрос работает ровно один `location`, и директивы соседних блоков к нему не относятся. Блок с регулярным выражением теперь не нужен для статики — его можно удалить.

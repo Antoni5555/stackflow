@@ -1,0 +1,83 @@
+title: "Ссылки без .html"
+type: exercise
+difficulty: 2
+pitfall: "try_files проверяет файлы по очереди; последний аргумент — что делать, если не нашлось ничего, и для обычного сайта это =404."
+statement: |
+  Промо-сайт `promo.example` — статические страницы в `/var/www/promo/`: `sale.html`, `delivery.html`. В рекламе напечатаны короткие ссылки `promo.example/sale` и `promo.example/delivery`, а по ним Nginx отвечает 404.
+
+  Настройте промо-сайт так, чтобы адрес без `.html` открывал одноимённую страницу, а `.html`-адреса работали как раньше. Несуществующие адреса должны по-прежнему отвечать 404, а не главной страницей. Последней командой покажите страницу распродажи:
+  ```
+  curl -s -H "Host: promo.example" http://127.0.0.1/sale
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/promo:
+      content: |
+        server {
+            listen 80;
+            server_name promo.example;
+            root /var/www/promo;
+        }
+      owner: root
+    /var/www/promo/index.html: |
+      <h1>Промо</h1>
+    /var/www/promo/sale.html: |
+      <h1>Распродажа</h1>
+    /var/www/promo/delivery.html: |
+      <h1>Доставка</h1>
+  links:
+    /etc/nginx/sites-enabled/promo: /etc/nginx/sites-available/promo
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/promo
+      contains: 'try_files\s[^;]*\$uri\.html'
+      fail: "В конфиге промо-сайта нет try_files с вариантом $uri.html — Nginx не знает, что к адресу можно дописать .html."
+    - path: /etc/nginx/sites-available/promo
+      not_contains: 'try_files\s[^;]*\s/index\.html\s*;'
+      fail: "Запасной вариант /index.html отдаёт главную на любой несуществующий адрес с кодом 200. Для обычного сайта последний аргумент try_files — =404."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '<h1>Распродажа</h1>'
+      fail: "Последняя команда — curl -s -H \"Host: promo.example\" http://127.0.0.1/sale — должна показать страницу распродажи. Конфиг перечитан? sudo nginx -t, затем sudo systemctl reload nginx."
+solution: |
+  sudo sed -i 's|    root /var/www/promo;|    root /var/www/promo;\n\n    location / {\n        try_files $uri $uri.html $uri/ =404;\n    }|' /etc/nginx/sites-available/promo
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s -H "Host: promo.example" http://127.0.0.1/sale
+hints:
+  - "Нужна директива, которая проверит несколько вариантов файла по очереди: сначала адрес как есть, потом с `.html`."
+  - "В блоке `server` промо-сайта: `location / { try_files $uri $uri.html $uri/ =404; }`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  `try_files $uri $uri.html $uri/ =404` для `/sale` проверяет `/var/www/promo/sale` (нет), затем `/var/www/promo/sale.html` (есть) и отдаёт его. `$uri/` нужен для папок: из них отдаётся `index.html`, так продолжит работать главная `/`. Если не нашлось ничего — `=404`. С запасным `/index.html` любой адрес, даже опечатка или `/wp-login.php` от сканера, получил бы главную страницу с кодом 200 — так делают только для одностраничных приложений.

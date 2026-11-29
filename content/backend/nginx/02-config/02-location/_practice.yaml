@@ -1,0 +1,52 @@
+- title: Адрес для проверки живости
+  text: |
+    Добавьте в сайт магазина адрес `/ping`, на который Nginx сам отвечает текстом `ok` — без обращения к Django. Проверьте его и адрес `/ping/` со слешем.
+  answer: |
+    Ответ — блок в `server` магазина (через `sudo nano /etc/nginx/sites-available/shop`):
+    ```nginx
+    location = /ping {
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+    ```
+    Затем:
+    ```bash
+    sudo nginx -t
+    sudo systemctl reload nginx
+    curl -i http://localhost/ping
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/ping/
+    ```
+    Результат двух последних команд:
+    ```
+    HTTP/1.1 200 OK
+    Server: nginx/1.24.0 (Ubuntu)
+    Date: Sun, 29 Nov 2026 16:20:42 GMT
+    Content-Type: text/plain
+    Content-Length: 3
+    Connection: keep-alive
+
+    ok
+    404
+    ```
+    `=` — точное совпадение: `/ping/` уже другой адрес, он ушёл в `location /` и получил 404 от Django. Без `default_type` ответ `return` получит тип `application/octet-stream` из `nginx.conf`.
+- title: Спрятать скрытые файлы
+  text: |
+    Сканеры ищут на сайтах `/.env` и `/.git/config` — там бывают пароли. Сделайте так, чтобы на любой адрес, где есть часть пути с точки, Nginx отвечал 404, в том числе внутри `/static/`.
+  answer: |
+    Ответ — блок в `server` магазина:
+    ```nginx
+    location ~ /\. {
+        return 404;
+    }
+    ```
+    Затем `sudo nginx -t`, `sudo systemctl reload nginx` и проверка:
+    ```bash
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/.env
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/static/.git/config
+    ```
+    Результат:
+    ```
+    404
+    404
+    ```
+    `/\.` — слеш, за которым точка: начало скрытого файла или папки. Это регулярное выражение, поэтому оно перебивает и `location /static/`. Если у статики стоит `^~`, регулярные для неё не проверяются — тогда такой же блок нужен внутри `location ^~ /static/`.

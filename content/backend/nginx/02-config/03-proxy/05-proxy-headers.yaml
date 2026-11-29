@@ -1,0 +1,87 @@
+title: "Все покупатели — 127.0.0.1"
+type: exercise
+difficulty: 2
+pitfall: "За Nginx Django видит адрес Nginx и Host из proxy_pass — имя сайта и IP клиента передают заголовками."
+statement: |
+  В журнале входов магазина у всех покупателей IP `127.0.0.1`, а ссылки в письмах ведут на `http://127.0.0.1:8000/…`. Что получает Django, показывает отладочный адрес `/debug/headers/`.
+
+  Настройте Nginx так, чтобы Django получал имя сайта из запроса (`Host`), IP клиента (`X-Real-IP`, `X-Forwarded-For`) и схему (`X-Forwarded-Proto`). Последней командой покажите, что видит Django:
+  ```
+  curl -s -H "Host: shop.example" http://127.0.0.1/debug/headers/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '"HTTP_HOST": "shop\.example"'
+      fail: "Django получает чужой Host. Последняя команда — curl -s -H \"Host: shop.example\" http://127.0.0.1/debug/headers/; Host передают через proxy_set_header Host $host (или include proxy_params)."
+    - output_matches: '"HTTP_X_REAL_IP": "127\.0\.0\.1"'
+      fail: "Нет заголовка X-Real-IP — Django не знает IP клиента."
+    - output_matches: '"HTTP_X_FORWARDED_FOR": "127\.0\.0\.1"'
+      fail: "Нет заголовка X-Forwarded-For (или он не из $proxy_add_x_forwarded_for)."
+    - output_matches: '"HTTP_X_FORWARDED_PROTO": "http"'
+      fail: "Нет заголовка X-Forwarded-Proto — Django не узнает, был ли снаружи HTTPS."
+solution: |
+  sudo sed -i 's|        proxy_pass http://127.0.0.1:8000;|        include proxy_params;\n        proxy_pass http://127.0.0.1:8000;|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s -H "Host: shop.example" http://127.0.0.1/debug/headers/
+hints:
+  - "Сначала посмотрите, что видит Django сейчас: `curl -s -H \"Host: shop.example\" http://127.0.0.1/debug/headers/`. Значения `null` — заголовков нет."
+  - "Готовый набор из четырёх `proxy_set_header` лежит в `/etc/nginx/proxy_params`."
+  - "В `location /` перед `proxy_pass`: `include proxy_params;` — затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  `include proxy_params` добавляет `Host $http_host`, `X-Real-IP $remote_addr`, `X-Forwarded-For $proxy_add_x_forwarded_for` и `X-Forwarded-Proto $scheme`. Теперь Django проверяет по `ALLOWED_HOSTS` настоящее имя сайта и строит ссылки с ним. IP клиента Django берёт из `X-Real-IP` (свой middleware или пакет вроде `django-ipware`), а схему — через `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`. `REMOTE_ADDR` остаётся `127.0.0.1` — это адрес Nginx.

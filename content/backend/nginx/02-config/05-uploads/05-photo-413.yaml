@@ -1,0 +1,90 @@
+title: "Фото товара не загружается"
+type: exercise
+difficulty: 2
+pitfall: "413 отвечает Nginx, а не Django: по умолчанию client_max_body_size — 1 МБ."
+statement: |
+  Менеджер загружает фото товара `photo.jpg` (3 МБ, лежит в домашней папке) и получает ошибку 413. Фото с телефонов бывают до 8 МБ. Разрешите загрузку файлов до 10 МБ, не снимая ограничение совсем.
+
+  Учебный Django принимает файлы на любой адрес. Последней командой отправьте фото и покажите код ответа:
+  ```
+  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+    /home/shop/photo.jpg:
+      size: 3M
+      owner: shop
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*client_max_body_size\s+(\d+[mM]|\d{7,8}|\d{4,5}[kK])\s*;'
+      fail: "В конфиге магазина нет client_max_body_size с размером — например, client_max_body_size 10m;"
+    - path: /etc/nginx/sites-available/shop
+      not_contains: '^\s*client_max_body_size\s+0\s*;'
+      fail: "client_max_body_size 0 снимает ограничение совсем — любой запрос сможет забить диск. Поставьте лимит, например 10m."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '^200$'
+      fail: "Последняя команда — curl -s -o /dev/null -w \"%{http_code}\\n\" -F \"image=@photo.jpg\" http://localhost/ — должна вернуть 200. Всё ещё 413? Лимит меньше 3 МБ или конфиг не перечитан (sudo systemctl reload nginx)."
+solution: |
+  sudo sed -i 's|    server_name shop.example localhost;|    server_name shop.example localhost;\n    client_max_body_size 10m;|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+hints:
+  - "Кто ответил 413? Посмотрите `sudo tail -n 1 /var/log/nginx/error.log`."
+  - "Размер тела ограничивает `client_max_body_size` (по умолчанию 1m). Добавьте `client_max_body_size 10m;` в блок `server`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  Тело запроса с фото — чуть больше 3 МБ, а Nginx по умолчанию пропускает 1 МБ и отвечает 413 сам, с записью `client intended to send too large body` в `error.log`. `client_max_body_size 10m;` в `server` поднимает лимит для всего сайта. Можно и точнее — только в `location` загрузки или `/admin/`. `0` снимает ограничение полностью, этого не делают.

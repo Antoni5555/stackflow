@@ -4850,6 +4850,96 @@ def server_select_fig():
     f.save(out(NG2 / "01-server" / "img" / "server-select.svg"))
 
 
+def location_select_fig():
+    f = Figure(880, 360, "Как Nginx выбирает location: точное совпадение, самый длинный префикс, регулярные выражения")
+    f.box(20, 20, 840, 44, "запрос: /static/img/logo.png", "acc", "onacc", rx=8)
+    steps = [
+        ("1. = точное", ["location = /адрес", "совпало — сразу он"]),
+        ("2. префиксы", ["самый длинный: /static/", "запомнить;", "если ^~ — сразу он"]),
+        ("3. регулярные", ["~ и ~* по порядку", "в файле; первое", "совпавшее — он"]),
+        ("4. иначе", ["запомненный префикс", "из шага 2"]),
+    ]
+    for i, (title, lines) in enumerate(steps):
+        x = 20 + i * 214
+        f.box(x, 92, 198, 150, "", "box2")
+        f.text(x + 14, 118, title, "t")
+        for j, line in enumerate(lines):
+            f.text(x + 14, 150 + j * 26, line, "s")
+        if i < 3:
+            f.arrow(f"M{x + 198} 167H{x + 214}")
+    f.box(20, 262, 410, 70, "", "err")
+    f.text(36, 288, "location /static/ + ~* \\.(png|jpg)$", "cs")
+    f.text(36, 316, "картинку забрал regex — 404", "errt")
+    f.box(450, 262, 410, 70, "", "ok")
+    f.text(466, 288, "location ^~ /static/", "cs")
+    f.text(466, 316, "regex не проверяются — файл из alias", "s")
+    f.save(out(NG2 / "02-location" / "img" / "location-select.svg"))
+
+
+def proxy_headers_fig():
+    f = Figure(880, 380, "Что видит Django за Nginx: без proxy_set_header и с include proxy_params")
+    f.box(20, 20, 200, 90, "", "acc")
+    f.text(36, 46, "Покупатель", "onacc")
+    f.text(36, 72, "IP 203.0.113.7", "onacc")
+    f.text(36, 96, "Host: shop.example", "onacc")
+    f.arrow("M220 65H266")
+    f.text(226, 52, "https", "s")
+    f.box(270, 20, 250, 90, "", "box2")
+    f.text(286, 46, "Nginx", "t")
+    f.text(286, 72, "proxy_pass http://127.0.0.1:8000", "cs")
+    f.text(286, 96, "новое соединение к Gunicorn", "s")
+    f.arrow("M520 65H566")
+    f.box(570, 20, 290, 90, "", "box2")
+    f.text(586, 46, "Gunicorn → Django", "t")
+    f.text(586, 72, "request.META", "cs")
+    f.text(586, 96, "для Django клиент — Nginx", "s")
+    f.box(20, 134, 410, 210, "", "err")
+    f.text(36, 160, "без заголовков", "t")
+    rows_bad = ["HTTP_HOST  127.0.0.1:8000", "REMOTE_ADDR  127.0.0.1", "HTTP_X_REAL_IP  —",
+                "HTTP_X_FORWARDED_FOR  —", "HTTP_X_FORWARDED_PROTO  —"]
+    for i, row in enumerate(rows_bad):
+        f.text(36, 192 + i * 26, row, "cs")
+    f.text(36, 330, "ALLOWED_HOSTS → 400, все покупатели — 127.0.0.1", "errt")
+    f.box(450, 134, 410, 210, "", "ok")
+    f.text(466, 160, "include proxy_params", "t")
+    rows_ok = ["HTTP_HOST  shop.example", "REMOTE_ADDR  127.0.0.1", "HTTP_X_REAL_IP  203.0.113.7",
+               "HTTP_X_FORWARDED_FOR  203.0.113.7", "HTTP_X_FORWARDED_PROTO  https"]
+    for i, row in enumerate(rows_ok):
+        f.text(466, 192 + i * 26, row, "cs")
+    f.text(466, 330, "имя сайта, IP и схема — из заголовков", "s")
+    f.text(20, 370, "REMOTE_ADDR — всегда адрес Nginx: соединение к Gunicorn открывает он.", "s")
+    f.save(out(NG2 / "03-proxy" / "img" / "proxy-headers.svg"))
+
+
+def limits_fig():
+    f = Figure(880, 330, "Где запрос упирается в ограничения: размер тела у Nginx, таймауты у Nginx и Gunicorn")
+    f.box(20, 110, 140, 70, "Браузер|POST фото", "acc", "onacc", rx=8)
+    f.arrow("M160 145H196")
+    f.box(200, 20, 300, 250, "", "box2")
+    f.text(216, 46, "Nginx", "t")
+    f.box(216, 64, 268, 82, "", "err")
+    f.text(230, 88, "client_max_body_size 1m", "cs")
+    f.text(230, 112, "тело больше — 413,", "errt")
+    f.text(230, 134, "до Django не доходит", "errt")
+    f.box(216, 162, 268, 92, "", "err")
+    f.text(230, 186, "proxy_read_timeout 60s", "cs")
+    f.text(230, 210, "Gunicorn молчит дольше —", "errt")
+    f.text(230, 232, "504 Gateway Time-out", "errt")
+    f.arrow("M500 145H536")
+    f.box(540, 20, 320, 250, "", "box2")
+    f.text(556, 46, "Gunicorn → Django", "t")
+    f.box(556, 64, 288, 106, "", "err")
+    f.text(570, 88, "--timeout 30", "cs")
+    f.text(570, 112, "воркер думает дольше —", "errt")
+    f.text(570, 134, "убит: WORKER TIMEOUT,", "errt")
+    f.text(570, 156, "клиенту 500", "errt")
+    f.text(556, 200, "Сработает тот таймаут,", "s")
+    f.text(556, 224, "что меньше: 30 с < 60 с —", "s")
+    f.text(556, 248, "долгий запрос получит 500", "s")
+    f.text(20, 310, "Значения — по умолчанию. 413 и 504 пишет Nginx (error.log), 500 по таймауту — Gunicorn (journalctl).", "s")
+    f.save(out(NG2 / "05-uploads" / "img" / "limits.svg"))
+
+
 def root_alias_fig():
     f = Figure(880, 340, "root дописывает адрес целиком, alias заменяет совпавшее начало")
     f.box(20, 20, 840, 44, "запрос: /static/css/main.css      location /static/ { … }", "acc", "onacc", rx=8)
@@ -4937,6 +5027,6 @@ if __name__ == "__main__":
                   volumes_env_fig, dev_compose_fig, stack_fig,
                   maintenance_fig,
                   request_path_fig, nginx_gunicorn_fig, nginx_configs_fig,
-                  server_select_fig, root_alias_fig):
+                  server_select_fig, location_select_fig, proxy_headers_fig, root_alias_fig, limits_fig):
         build()
     print("ok")

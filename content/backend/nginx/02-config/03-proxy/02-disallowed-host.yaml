@@ -1,0 +1,21 @@
+title: "400 после переезда"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Без proxy_set_header Host Nginx подставляет адрес из proxy_pass, и Django проверяет по ALLOWED_HOSTS его, а не имя сайта."
+statement: |
+  Магазин перевели с `runserver` на Gunicorn за Nginx. В `settings.py` — `ALLOWED_HOSTS = ['shop.example']`, в Nginx:
+  ```nginx
+  location / {
+      proxy_pass http://127.0.0.1:8000;
+  }
+  ```
+  Все страницы отвечают `400 Bad Request`, а в журнале Gunicorn — `Invalid HTTP_HOST header: '127.0.0.1:8000'`. Как правильно исправить?
+options:
+  - "Добавить в `ALLOWED_HOSTS` значение `'*'`"
+  - "Передать имя сайта заголовком: `include proxy_params;` (или `proxy_set_header Host $host;`) перед `proxy_pass`"
+  - "Поменять `proxy_pass` на `http://shop.example:8000`"
+  - "Включить `DEBUG = True`"
+answer: [1]
+explanation: |
+  Не получив `proxy_set_header Host`, Nginx пишет в запрос к Gunicorn `Host` из адреса `proxy_pass` — `127.0.0.1:8000`. Django честно сверяет его с `ALLOWED_HOSTS` и отказывает. Нужно передать имя, которое прислал браузер: `Host $host` или `$http_host` из `proxy_params`. `'*'` в `ALLOWED_HOSTS` уберёт 400, но откроет атаки с подделанным `Host` — например, письма сброса пароля со ссылкой на чужой сайт.

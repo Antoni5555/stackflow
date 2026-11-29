@@ -1,0 +1,22 @@
+title: "Куда ушёл /api/"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Путь после адреса в proxy_pass, даже один слеш, заменяет совпавший префикс location."
+statement: |
+  В `urls.py` магазина API подключено как `path('api/', include('api.urls'))`. В Nginx:
+  ```nginx
+  location /api/ {
+      include proxy_params;
+      proxy_pass http://127.0.0.1:8000/;
+  }
+  ```
+  Запрос `GET /api/products/` получает 404 от Django. Какой путь пришёл в Django?
+options:
+  - "`/api/products/`"
+  - "`/products/` — слеш в `proxy_pass` заменил префикс `/api/`"
+  - "`/api/api/products/`"
+  - "`/` — Nginx отбрасывает весь путь"
+answer: [1]
+explanation: |
+  Если в `proxy_pass` есть путь после адреса (здесь `/`), Nginx заменяет совпавшую с `location` часть URI этим путём: `/api/products/` → `/products/`. В `urls.py` такого адреса нет — 404. Исправление — `proxy_pass http://127.0.0.1:8000;` без слеша: путь уйдёт как есть.

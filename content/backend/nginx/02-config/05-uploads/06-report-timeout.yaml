@@ -1,0 +1,90 @@
+title: "Годовой отчёт"
+type: exercise
+difficulty: 3
+pitfall: "Из двух таймаутов срабатывает меньший: поднять нужно и --timeout Gunicorn, и proxy_read_timeout Nginx."
+statement: |
+  Годовой отчёт магазина считается полторы минуты. В учебном проекте это адрес `/slow/?seconds=90`: Django отвечает через 90 секунд. Сейчас отчёт падает с ошибкой.
+
+  Сделайте так, чтобы отчёт открывался: таймаут ожидания — 120 секунд. Gunicorn запущен службой `gunicorn` (`/etc/systemd/system/gunicorn.service`). Последней командой покажите отчёт:
+  ```
+  curl -s "http://localhost/slow/?seconds=90"
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - process: 'gunicorn.*(--timeout[ =]|-t )(9\d|[1-9]\d\d)\b'
+      fail: "Gunicorn работает с таймаутом меньше 90 секунд — воркер убивают раньше, чем отчёт готов (WORKER TIMEOUT в sudo journalctl -u gunicorn). Добавьте --timeout 120 в ExecStart, затем daemon-reload и restart."
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*proxy_read_timeout\s+(9\d|[1-9]\d\d)s?\s*;|^\s*proxy_read_timeout\s+[2-9]m\s*;'
+      fail: "Nginx ждёт ответ 60 секунд и отвечает 504. Нужен proxy_read_timeout не меньше 90s."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '"report": "ready"'
+      fail: "Последняя команда — curl -s \"http://localhost/slow/?seconds=90\" — должна показать готовый отчёт. 500 — таймаут Gunicorn, 504 — таймаут Nginx."
+solution: |
+  sudo sed -i 's|--workers 2|--workers 2 --timeout 120|' /etc/systemd/system/gunicorn.service
+  sudo systemctl daemon-reload
+  sudo systemctl restart gunicorn
+  sudo sed -i 's|        proxy_pass http://127.0.0.1:8000;|        proxy_pass http://127.0.0.1:8000;\n        proxy_read_timeout 120s;|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s "http://localhost/slow/?seconds=90"
+hints:
+  - "Какой код ответа? `curl -s -o /dev/null -w \"%{http_code}\\n\" \"http://localhost/slow/?seconds=90\"`. 500 — ищите причину в `sudo journalctl -u gunicorn`, 504 — в `sudo tail /var/log/nginx/error.log`."
+  - "Таймаутов два: `--timeout` у Gunicorn (по умолчанию 30) и `proxy_read_timeout` у Nginx (по умолчанию 60s). Срабатывает меньший."
+  - "В `ExecStart` добавьте `--timeout 120`, затем `sudo systemctl daemon-reload` и `sudo systemctl restart gunicorn`. В `location /` Nginx — `proxy_read_timeout 120s;`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  Первым срабатывает `--timeout 30` Gunicorn: воркер убит, в журнале `[CRITICAL] WORKER TIMEOUT`, клиенту 500. Подняв только его, вы упрётесь в `proxy_read_timeout 60s` Nginx — 504 и `upstream timed out (110: Connection timed out)` в `error.log`. Работает только пара. В настоящем проекте `proxy_read_timeout` лучше поднять в отдельном `location /reports/`, а сам отчёт — считать фоновой задачей.

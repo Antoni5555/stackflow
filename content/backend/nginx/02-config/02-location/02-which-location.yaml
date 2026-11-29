@@ -1,0 +1,30 @@
+title: "Чей это CSS"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Регулярное выражение побеждает обычный префикс, даже самый длинный; от регулярных защищает только ^~."
+statement: |
+  В конфиге магазина:
+  ```nginx
+  location / {
+      proxy_pass http://127.0.0.1:8000;
+  }
+  location /static/ {
+      alias /srv/shop/static/;
+  }
+  location ~ \.css$ {
+      root /var/www/theme;
+  }
+  location ^~ /static/admin/ {
+      alias /srv/shop/static/admin/;
+  }
+  ```
+  Какие `location` ответят на запросы `/static/admin/css/base.css` и `/static/css/main.css`?
+options:
+  - "Оба — `location /static/`: он идёт раньше регулярного"
+  - "Первый — `^~ /static/admin/`, второй — `~ \\.css$`"
+  - "Оба — `~ \\.css$`: регулярное выражение важнее префиксов"
+  - "Первый — `^~ /static/admin/`, второй — `/static/`"
+answer: [1]
+explanation: |
+  Для `/static/admin/css/base.css` самый длинный префикс — `/static/admin/`, у него `^~`, поэтому регулярные выражения не проверяются. Для `/static/css/main.css` самый длинный префикс — `/static/`, но без `^~`, и регулярное `~ \.css$` его перебивает: файл ищется в `/var/www/theme/static/css/main.css`, и стили магазина отвечают 404. Место блока в файле для префиксов роли не играет.

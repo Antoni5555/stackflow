@@ -1,0 +1,114 @@
+title: "Второй Gunicorn"
+type: exercise
+difficulty: 2
+pitfall: "Пока Nginx знает об одном Gunicorn, его перезапуск — это 502 для покупателей; upstream отдаёт запрос живому серверу."
+statement: |
+  Чтобы обновлять магазин без простоя, на сервере запустили второй Gunicorn: служба `gunicorn2` слушает `127.0.0.1:8001`. Но Nginx по-прежнему передаёт всё в `127.0.0.1:8000`, и при остановке `gunicorn` сайт отвечает 502.
+
+  Подключите в Nginx оба Gunicorn через `upstream`. Затем остановите службу `gunicorn` и последней командой покажите главную страницу:
+  ```
+  curl -s http://localhost/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/systemd/system/gunicorn2.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop, second
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8001 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+    gunicorn2:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*upstream\s+\S+\s*\{'
+      fail: "В конфиге магазина нет блока upstream."
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*server\s+127\.0\.0\.1:8001\s*;'
+      fail: "В upstream нет второго Gunicorn — server 127.0.0.1:8001;"
+    - service: gunicorn
+      active: false
+      fail: "Остановите первый Gunicorn: sudo systemctl stop gunicorn — сайт должен работать и без него."
+    - service: gunicorn2
+      active: true
+      fail: "Служба gunicorn2 должна работать — запустите её: sudo systemctl start gunicorn2."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '<h1>Магазин</h1>'
+      fail: "Последняя команда — curl -s http://localhost/ — должна показать магазин. 502? Значит, Nginx всё ещё ходит только в 127.0.0.1:8000: proxy_pass http://имя_upstream; и reload."
+solution: |
+  sudo sed -i '1i upstream shop_app {\n    server 127.0.0.1:8000;\n    server 127.0.0.1:8001;\n}\n' /etc/nginx/sites-available/shop
+  sudo sed -i 's|proxy_pass http://127.0.0.1:8000;|proxy_pass http://shop_app;|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  sudo systemctl stop gunicorn
+  curl -s http://localhost/
+hints:
+  - "`upstream` пишут вне блока `server` — например, в начале файла сайта: имя и список `server адрес:порт;`."
+  - "`upstream shop_app { server 127.0.0.1:8000; server 127.0.0.1:8001; }`, а в `location /` — `proxy_pass http://shop_app;`. Затем `sudo nginx -t`, `sudo systemctl reload nginx`, `sudo systemctl stop gunicorn`."
+explanation: |
+  Nginx раздаёт запросы серверам `upstream` по кругу. Когда `gunicorn` остановлен, попытка соединиться с 8000 получает отказ — Nginx пишет `connect() failed (111: Connection refused)` в `error.log` и тут же отдаёт запрос на 8001, покупатель получает страницу. Следующие 10 секунд упавший сервер пропускается (`max_fails=1 fail_timeout=10s` по умолчанию). Так и обновляют без простоя: перезапускают Gunicorn по одному.

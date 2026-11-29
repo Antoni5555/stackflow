@@ -1,0 +1,15 @@
+title: "Фото на 2 МБ"
+type: quiz
+kind: single
+difficulty: 1
+pitfall: "У Nginx по умолчанию client_max_body_size 1m — фото с телефона в него не помещается."
+statement: |
+  В конфиге магазина нет ни одной директивы про размер запроса. Менеджер загружает в админке фото товара на 2 МБ. Что произойдёт?
+options:
+  - "Фото загрузится: Nginx не ограничивает размер, это делает Django"
+  - "Nginx ответит `413 Request Entity Too Large`, Django запроса не увидит"
+  - "Django ответит 400: превышен `DATA_UPLOAD_MAX_MEMORY_SIZE`"
+  - "Nginx ответит 504: файл грузится дольше таймаута"
+answer: [1]
+explanation: |
+  `client_max_body_size` по умолчанию — 1 МБ. Тело запроса больше — Nginx сразу отвечает 413 и пишет в `error.log` `client intended to send too large body: … bytes`. В журнале Gunicorn пусто. Исправление — `client_max_body_size 10m;` в `server` или в `location` загрузки. Файлы Django под `DATA_UPLOAD_MAX_MEMORY_SIZE` не попадают — этот лимит для полей формы без файлов.

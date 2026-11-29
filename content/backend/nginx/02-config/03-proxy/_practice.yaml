@@ -1,0 +1,44 @@
+- title: Упали оба Gunicorn
+  text: |
+    В магазине `upstream shop_app` из двух Gunicorn (службы `gunicorn` и `gunicorn2`). Остановите обе службы, сделайте два запроса к сайту (только код ответа) и покажите последние три строки журнала ошибок Nginx.
+  answer: |
+    Ответ:
+    ```bash
+    sudo systemctl stop gunicorn gunicorn2
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/
+    sudo tail -n 3 /var/log/nginx/error.log
+    ```
+    Результат (начало строк журнала сокращено):
+    ```
+    502
+    502
+    ... *1 connect() failed (111: Connection refused) while connecting to upstream, ... upstream: "http://127.0.0.1:8000/", host: "localhost"
+    ... *1 connect() failed (111: Connection refused) while connecting to upstream, ... upstream: "http://127.0.0.1:8001/", host: "localhost"
+    ... *2 no live upstreams while connecting to upstream, ... upstream: "http://shop_app/", host: "localhost"
+    ```
+    Первый запрос (`*1`) Nginx попробовал отдать обоим серверам — оба отказали. Второй (`*2`) он уже никуда не отправлял: оба сервера помечены упавшими на 10 секунд, отсюда `no live upstreams`. Если видите эту строку, смотрите `systemctl status` всех серверов группы.
+- title: Старый адрес API
+  text: |
+    Мобильное приложение старой версии обращается к API по адресам `/old-api/…`, а Django ждёт их без префикса. Добавьте в сайт магазина `location /old-api/`, который передаёт запросы в Gunicorn со срезанным префиксом и с заголовками `proxy_params`. Проверьте на `/old-api/debug/headers/`.
+  answer: |
+    Ответ — блок в `server` магазина:
+    ```nginx
+    location /old-api/ {
+        include proxy_params;
+        proxy_pass http://127.0.0.1:8000/;
+    }
+    ```
+    Затем:
+    ```bash
+    sudo nginx -t
+    sudo systemctl reload nginx
+    curl -s http://localhost/old-api/debug/headers/ | head -n 3
+    ```
+    Результат последней команды:
+    ```
+    {
+      "HTTP_HOST": "localhost",
+      "REMOTE_ADDR": "127.0.0.1",
+    ```
+    Слеш после порта заменил `/old-api/` на `/`, и Django получил `/debug/headers/`. Без слеша пришёл бы `/old-api/debug/headers/` — и 404 от Django.
