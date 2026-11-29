@@ -90,4 +90,12 @@
   /* Рисунок урока не ужимаем до нечитаемого текста — он прокручивается вбок */
   .article p:has(> svg) { overflow-x: auto; }
   .article svg { width: 760px; max-width: none; }
+
+  /* Вывод терминала не переносим (таблицы docker ps, df) — он прокручивается вбок, как в настоящем терминале */
+  /* колонка — по ширине терминала: длинная строка выходит за край и прокручивается, а не растягивает колонку */
+  .terminal__output { grid-template-columns: minmax(0, 1fr); overflow-x: auto; }
+  .terminal__output > div,
+  .terminal__out { white-space: pre; word-break: normal; }
+  /* серые подсказки сайта (приветствие, «запускается PostgreSQL…») — обычный текст, их переносим */
+  .terminal__output > .terminal__out--muted { white-space: pre-wrap; word-break: break-word; }
 }
