@@ -3,7 +3,7 @@
 // client_max_body_size (413), proxy_read_timeout (504), add_header (always). Окружение (файлы,
 // приложение, журналы, часы) даёт вызывающий: сервер Linux-симулятора или контейнер Docker.
 
-import { compileRegex } from './config.js';
+import { COMBINED, compileRegex } from './config.js';
 
 export const REASONS = {
   200: 'OK', 201: 'Created', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
@@ -92,7 +92,8 @@ export function findLocation(locations, uri) {
  * Ответ nginx. request: {method, uri (как пришёл, с ?query), host (заголовок Host), port, ip,
  * client, body: {size} | null, headers: {имя: значение}}.
  * env: {server (строка Server), file(path) → {type, size, mtime, text} | {error}, upstream(target, req)
- * → ответ | {error}, accessLog(path, запись), errorLog(текст, поля), advance(мс), now()}.
+ * → ответ | {error}, accessLog(path, строка), errorLog(текст, поля, path), advance(мс), now(),
+ * timeLocal(), timeIso(), peers (упавшие апстримы: {«имя адрес»: до какого мс}), next(имя)}.
  * → {code, reason, headers: [[имя, значение]], body} | {close: true} (444).
  */
 export function respond(model, request, env) {
@@ -102,7 +103,13 @@ export function respond(model, request, env) {
   const serverName = server?.names[0] ?? '';
   const state = {
     uri: normalizeUri(rawPath), args: query, captures: null, location: null, redirects: 0, errorPage: false,
+    upstream: null, elapsed: 0,   // upstream — {addrs, statuses, times} для журнала; elapsed — мс ожидания
   };
+  const wait = (ms) => {
+    state.elapsed += ms;
+    env.advance?.(ms);
+  };
+  const header = (name) => Object.entries(request.headers ?? {}).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
   const fields = (extra = {}) => ({
     client: request.client, server: serverName, request: `${request.method} ${request.uri} HTTP/1.1`,
     host: request.host, ...extra,
@@ -121,13 +128,48 @@ export function respond(model, request, env) {
       request: `${request.method} ${request.uri} HTTP/1.1`, content_length: request.body ? String(request.body.size) : '',
     };
     if (name in values) return values[name];
-    if (name.startsWith('http_')) {
-      const header = name.slice(5).replace(/_/g, '-');
-      return Object.entries(request.headers ?? {}).find(([key]) => key.toLowerCase() === header)?.[1] ?? '';
-    }
-    if (name.startsWith('arg_')) return new URLSearchParams(state.args ?? '').get(name.slice(4)) ?? '';
-    return '';
+    return extraValue(name) ?? '';
   });
+
+  /** Переменные, которых может не быть (null): заголовки, аргументы, апстрим. */
+  function extraValue(name) {
+    const forwarded = header('X-Forwarded-For');
+    if (name === 'http_host') return request.host ?? null;
+    if (name === 'proxy_add_x_forwarded_for') return forwarded ? `${forwarded}, ${request.client}` : request.client;
+    if (name === 'remote_user') return null;
+    if (name.startsWith('http_')) return header(name.slice(5).replace(/_/g, '-')) ?? null;
+    if (name.startsWith('arg_')) return new URLSearchParams(state.args ?? '').get(name.slice(4));
+    if (name.startsWith('cookie_')) {
+      const match = new RegExp(`(?:^|;\\s*)${name.slice(7)}=([^;]*)`).exec(header('Cookie') ?? '');
+      return match ? match[1] : null;
+    }
+    const up = state.upstream;
+    if (name === 'upstream_addr') return up ? up.addrs.join(', ') : null;
+    if (name === 'upstream_status') return up ? up.statuses.join(', ') : null;
+    if (name === 'upstream_response_time') return up ? up.times.map((ms) => (ms / 1000).toFixed(3)).join(', ') : null;
+    if (name === 'upstream_connect_time' || name === 'upstream_header_time') return up ? up.times.map(() => '0.000').join(', ') : null;
+    return null;
+  }
+
+  /** Строка журнала по log_format: пустые значения — «-», экранирование как у nginx (\x22). */
+  function logLine(format, code, bytes, sent) {
+    const escape = (text) => (format.escape === 'none' ? text
+      : format.escape === 'json' ? JSON.stringify(text).slice(1, -1)
+        : text.replace(/["\\\x00-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`));
+    const logValues = {
+      status: String(code), body_bytes_sent: String(bytes), bytes_sent: String(sent), time_local: env.timeLocal(),
+      time_iso8601: env.timeIso(), msec: (env.now() / 1000).toFixed(3),
+      request_time: ((state.elapsed + (state.upstream ? 1 : 0)) / 1000).toFixed(3),
+      request_length: String(80 + (request.body?.size ?? 0)), connection: String(env.connection ?? 1),
+      pid: String(env.pid ?? 1), upstream_cache_status: null,
+    };
+    return format.text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, braced, plain) => {
+      const name = braced ?? plain;
+      let value = name in logValues ? logValues[name] : extraValue(name);
+      if (value === null && !/^(http_|arg_|cookie_|upstream_|remote_user$)/.test(name)) value = vars(`$${name}`);
+      return value === null || value === undefined ? '-' : escape(value);
+    });
+  }
 
   const absolute = (url) => {
     if (!url.startsWith('/')) return url;
@@ -149,15 +191,20 @@ export function respond(model, request, env) {
     const ranges = after.filter(([name]) => name === 'Accept-Ranges');
     list.push(...after.filter(([name]) => name !== 'Accept-Ranges'), ...extra, ...ranges);
     const bytes = request.method === 'HEAD' ? 0 : utf8(body);
-    log(code, bytes);
+    const head = utf8(`HTTP/1.1 ${code} ${reason}\r\n${list.map(([name, value]) => `${name}: ${value}\r\n`).join('')}\r\n`);
+    log(code, bytes, head + bytes);
     return { code, reason, headers: list, body: request.method === 'HEAD' ? '' : body };
   };
-  const log = (code, bytes) => {
-    const path = conf().access;
-    if (path) env.accessLog(path, { client: request.client, method: request.method, uri: request.uri, code, bytes });
+  const log = (code, bytes, sent = bytes) => {
+    const access = server ? conf().access : [{ path: '/var/log/nginx/access.log', format: 'combined' }];
+    for (const entry of access) {
+      const format = model.formats?.[entry.format] ?? { text: COMBINED, escape: 'default' };
+      env.accessLog(entry.path, logLine(format, code, bytes, sent));
+    }
   };
+  const errorLog = (text, extra) => env.errorLog(text, fields(extra), server ? conf().errorLog : '/var/log/nginx/error.log');
   const page = (code, { location = null, late = null } = {}) => {
-    const body = errorPage(code, conf().tokens ? env.server : 'nginx');
+    const body = errorPage(code, !server || conf().tokens ? env.server : 'nginx');
     return finish(code, [['Content-Type', 'text/html'], ['Content-Length', String(utf8(body))]], body, { location, late });
   };
 
@@ -184,7 +231,7 @@ export function respond(model, request, env) {
   function run() {
     state.redirects += 1;
     if (state.redirects > 10) {
-      env.errorLog(`rewrite or internal redirection cycle while internally redirecting to "${state.uri}"`, fields());
+      errorLog(`rewrite or internal redirection cycle while internally redirecting to "${state.uri}"`);
       return page(500);
     }
     const found = state.uri.startsWith('@')
@@ -194,7 +241,7 @@ export function respond(model, request, env) {
     state.captures = found?.captures ?? null;
     const c = conf();
     if (request.body && c.maxBody && request.body.size > c.maxBody) {
-      env.errorLog(`client intended to send too large body: ${request.body.size} bytes`, fields());
+      errorLog(`client intended to send too large body: ${request.body.size} bytes`);
       return page(413);
     }
     if (c.ret) return doReturn(c.ret);
@@ -273,10 +320,10 @@ export function respond(model, request, env) {
       }
       const dir = env.file(path.replace(/\/$/, '') || '/');
       if (dir.type === 'dir') {
-        env.errorLog(`directory index of "${path}" is forbidden`, fields());
+        errorLog(`directory index of "${path}" is forbidden`);
         return fail(403);
       }
-      env.errorLog(`"${path}${c.index[0]}" is not found (2: No such file or directory)`, fields());
+      errorLog(`"${path}${c.index[0]}" is not found (2: No such file or directory)`);
       return fail(404);
     }
     const node = env.file(path);
@@ -285,7 +332,7 @@ export function respond(model, request, env) {
     }
     if (node.error) {
       const denied = node.error === 'EACCES';
-      env.errorLog(`open() "${path}" failed (${denied ? '13: Permission denied' : '2: No such file or directory'})`, fields());
+      errorLog(`open() "${path}" failed (${denied ? '13: Permission denied' : '2: No such file or directory'})`);
       return fail(denied ? 403 : 404);
     }
     const size = node.size ?? utf8(node.text ?? '');
@@ -295,38 +342,80 @@ export function respond(model, request, env) {
     ], node.text ?? '', { after: [['ETag', `"${mtime.toString(16)}-${size.toString(16)}"`], ['Accept-Ranges', 'bytes']] });
   }
 
+  /**
+   * proxy_pass: апстрим (upstream — по кругу, упавший пропускается 10 с, как max_fails=1
+   * fail_timeout=10s; один сервер не помечается), ошибка соединения или таймаут — следующий.
+   * Заголовки к приложению: Host $proxy_host, Connection close, proxy_set_header, заголовки клиента.
+   */
   function proxy({ url, hostPort, uri: part }) {
     const location = state.location;
     const prefix = location && !location.mod ? location.path : location?.mod === '^~' || location?.mod === '=' ? location.path : null;
     let path = request.uri;
     if (part && prefix !== null) path = `${part}${state.uri.slice(prefix.length)}${state.args === null ? '' : `?${state.args}`}`;
-    const servers = model.upstreams?.[hostPort];
-    const target = servers ? servers[(env.next?.(hostPort) ?? 0) % servers.length] : hostPort;
-    const upstreamUrl = `${url.split('://')[0]}://${servers ? target : hostPort}${path}`;
-    const headers = Object.fromEntries([['Host', servers ? hostPort : hostPort.replace(/:80$/, '')], ['Connection', 'close'],
-      ...conf().proxyHeaders.map(([name, value]) => [name, vars(value)])].filter(([, value]) => value !== ''));
-    const answer = env.upstream(target, { method: request.method, path, headers, body: request.body, client: request.client });
-    if (answer.error) {
-      const text = answer.error === 'nosocket'
-        ? `connect() to ${target} failed (2: No such file or directory) while connecting to upstream`
-        : answer.error === 'denied'
-          ? `connect() to ${target} failed (13: Permission denied) while connecting to upstream`
-          : 'connect() failed (111: Connection refused) while connecting to upstream';
-      env.errorLog(text, fields({ upstream: upstreamUrl }));
+    const scheme = url.split('://')[0];
+    const group = model.upstreams?.[hostPort];
+    const peers = group ?? [hostPort];
+    const shown = (peer) => (peer.startsWith('unix:') ? peer.replace(/:$/, '') : peer);
+    const headers = { Host: hostPort.startsWith('unix:') ? 'localhost' : hostPort.replace(/:80$/, ''), Connection: 'close' };
+    for (const [name, value] of conf().proxyHeaders) {
+      const key = Object.keys(headers).find((item) => item.toLowerCase() === name.toLowerCase());
+      if (key) delete headers[key];
+      const text = vars(value);
+      if (text !== '') headers[name] = text;
+    }
+    for (const [name, value] of Object.entries(request.headers ?? {})) {
+      if (/^(host|connection)$/i.test(name) || Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase())) continue;
+      headers[name] = value;
+    }
+    state.upstream = { addrs: [], statuses: [], times: [] };
+    const down = env.peers ?? {};
+    const start = group ? (env.next?.(hostPort) ?? 0) : 0;
+    const order = peers.map((_, k) => peers[(start + k) % peers.length]);
+    const alive = order.filter((peer) => peers.length === 1 || !(down[`${hostPort} ${peer}`] > env.now()));
+    if (!alive.length) {
+      state.upstream = { addrs: [hostPort], statuses: [502], times: [0] };
+      errorLog('no live upstreams while connecting to upstream', { upstream: `${scheme}://${hostPort}${path}` });
       return fail(502);
     }
-    const timeout = conf().readTimeout;
-    if (answer.delay && answer.delay > timeout) {
-      env.advance?.(timeout);
-      env.errorLog('upstream timed out (110: Connection timed out) while reading response header from upstream', fields({ upstream: upstreamUrl }));
-      return fail(504);
+    let failure = 502;
+    for (const peer of alive) {
+      const upstreamUrl = `${scheme}://${shown(peer)}${path}`;
+      const markDown = () => {
+        if (peers.length > 1) down[`${hostPort} ${peer}`] = env.now() + 10000;
+      };
+      const answer = env.upstream(peer, { method: request.method, path, headers, body: request.body });
+      state.upstream.addrs.push(shown(peer));
+      if (answer.error) {
+        const text = answer.error === 'nosocket'
+          ? `connect() to ${shown(peer)} failed (2: No such file or directory) while connecting to upstream`
+          : answer.error === 'denied'
+            ? `connect() to ${shown(peer)} failed (13: Permission denied) while connecting to upstream`
+            : 'connect() failed (111: Connection refused) while connecting to upstream';
+        errorLog(text, { upstream: upstreamUrl });
+        state.upstream.statuses.push(502);
+        state.upstream.times.push(0);
+        markDown();
+        failure = 502;
+        continue;
+      }
+      const timeout = conf().readTimeout;
+      if (answer.delay && answer.delay > timeout) {
+        wait(timeout);
+        errorLog('upstream timed out (110: Connection timed out) while reading response header from upstream', { upstream: upstreamUrl });
+        state.upstream.statuses.push(504);
+        state.upstream.times.push(timeout);
+        markDown();
+        failure = 504;
+        // POST после отправки тела на следующий сервер не передаётся (неидемпотентный)
+        if (!['GET', 'HEAD'].includes(request.method)) break;
+        continue;
+      }
+      if (answer.delay) wait(answer.delay);
+      state.upstream.statuses.push(answer.code);
+      state.upstream.times.push((answer.delay ?? 0) + 1);
+      const passed = answer.headers.filter(([name]) => !['server', 'date', 'connection', 'keep-alive', 'transfer-encoding'].includes(name.toLowerCase()));
+      return finish(answer.code, passed, answer.body ?? '', { reason: answer.reason ?? REASONS[answer.code] });
     }
-    if (answer.delay) env.advance?.(answer.delay);
-    if (answer.reset) {
-      env.errorLog('upstream prematurely closed connection while reading response header from upstream', fields({ upstream: upstreamUrl }));
-      return fail(502);
-    }
-    const passed = answer.headers.filter(([name]) => !['server', 'date', 'connection', 'keep-alive', 'transfer-encoding'].includes(name.toLowerCase()));
-    return finish(answer.code, passed, answer.body ?? '', { reason: answer.reason ?? REASONS[answer.code] });
+    return fail(failure);
   }
 }

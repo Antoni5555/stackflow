@@ -5,7 +5,7 @@
 
 import { advanceClock, now } from '../linux/clock.js';
 import { FsError } from '../linux/fs.js';
-import { ConfError, parseConfig } from '../nginx/config.js';
+import { ConfError, logFilesError, parseConfig } from '../nginx/config.js';
 import { respond } from '../nginx/http.js';
 import { configReader } from '../nginx/host.js';
 import { resolve } from './dns.js';
@@ -33,7 +33,11 @@ export function checkContainer(hostFs, container, { conf = CONF } = {}) {
   const names = (name) => (name === 'localhost' ? '127.0.0.1' : resolve(state, container, name)?.ip ?? null);
   return withContainerFs(hostFs, container, (fs) => {
     try {
-      return { ok: true, ...parseConfig({ ...configReader(fs), resolve: names, conf, warnings }) };
+      const result = parseConfig({ ...configReader(fs), resolve: names, conf, warnings });
+      // /var/log/nginx в образе есть всегда (access.log и error.log — ссылки на stdout и stderr)
+      const logs = logFilesError(result.model, (dir) => dir === '/var/log/nginx' || fs.as('root', () => fs.exists(dir)));
+      if (logs) return { ok: false, syntaxOk: true, error: logs, warnings, files: result.files };
+      return { ok: true, ...result };
     } catch (e) {
       if (!(e instanceof ConfError)) throw e;
       return { ok: false, error: e, warnings, files: [] };
@@ -67,6 +71,16 @@ function fileInfo(fs, path) {
   });
 }
 
+function appendFile(fs, path, line) {
+  fs.as('root', () => {
+    try {
+      fs.writeFile(path, `${line}\n`, { append: true });
+    } catch (e) {
+      if (!(e instanceof FsError)) throw e;
+    }
+  });
+}
+
 /** Ответ nginx из контейнера; proxy(url, request) — запрос к соседу по сети (networks.js). */
 export function nginxAnswer(hostFs, container, request, proxy = null) {
   if (container.nginx?.v !== 1) {
@@ -94,14 +108,22 @@ export function nginxAnswer(hostFs, container, request, proxy = null) {
       const answer = proxy(`http://${address}`, { ...request, ...req });
       return answer.error ? { error: 'refused' } : answer;
     },
-    accessLog: (path, entry) => container.logs.push({
-      t: now(), err: false,
-      text: `${entry.client} - - [${accessTime()}] "${entry.method} ${entry.uri} HTTP/1.1" ${entry.code} ${entry.bytes} "-" "curl/8.5.0" "-"`,
-    }),
-    errorLog: (text, fields) => container.logs.push({
+    timeLocal: () => accessTime(),
+    timeIso: () => `${new Date(now()).toISOString().slice(0, 19)}+00:00`,
+    connection,
+    pid: worker,
+    peers: (container.nginxPeers ??= {}),
+    // в образе access.log и error.log — ссылки на stdout и stderr: строки уходят в docker logs
+    accessLog: (path, line) => {
+      if (path === '/var/log/nginx/access.log') container.logs.push({ t: now(), err: false, text: line });
+      else appendFile(fs, path, line);
+    },
+    errorLog: (text, fields, path) => (path !== '/var/log/nginx/error.log'
+      ? appendFile(fs, path, `${nginxTime()} [error] ${worker}#${worker}: *${connection} ${text}, client: ${fields.client}, server: ${fields.server}, request: "${fields.request}"${fields.upstream ? `, upstream: "${fields.upstream}"` : ''}${fields.host ? `, host: "${fields.host}"` : ''}`)
+      : container.logs.push({
       t: now(), err: true,
       text: `${nginxTime()} [error] ${worker}#${worker}: *${connection} ${text}, client: ${fields.client}, server: ${fields.server}, request: "${fields.request}"${fields.upstream ? `, upstream: "${fields.upstream}"` : ''}${fields.host ? `, host: "${fields.host}"` : ''}`,
-    }),
+    })),
   }));
 }
 
@@ -159,6 +181,7 @@ export const nginxCommand = {
     const result = checkContainer(hostFs, container);
     let err = result.warnings.flatMap((text) => messageLines('warn', pid, text)).map((line) => `${line}\n`).join('');
     if (!result.ok) {
+      if (result.syntaxOk && (opts.t || opts.T) && !opts.q) err += `nginx: the configuration file ${CONF} syntax is ok\n`;
       err += messageLines('emerg', pid, result.error.message).map((line) => `${line}\n`).join('');
       if (opts.t || opts.T) err += `nginx: configuration file ${CONF} test failed\n`;
       return { err, code: 1 };

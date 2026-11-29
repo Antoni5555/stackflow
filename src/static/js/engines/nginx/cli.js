@@ -77,6 +77,7 @@ export const nginx = {
     const result = check(fs, { root, conf: opts.conf });
     let err = result.warnings.map((text) => `${stamp('warn', pid, text)}\n`).join('');
     if (!result.ok) {
+      if (result.syntaxOk && (opts.test || opts.dump) && !opts.quiet) err += `nginx: the configuration file ${opts.conf} syntax is ok\n`;
       err += `${stamp('emerg', pid, result.error.message)}\n`;
       if (opts.test || opts.dump) err += `nginx: configuration file ${opts.conf} test failed\n`;
       return { err, code: 1 };

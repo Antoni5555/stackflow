@@ -286,3 +286,103 @@ describe('nginx в контейнере (1.27.5) и ленивая загруз�
     assert.equal(lineNeedsNginx('ls -la'), false);   // модуль уже загружен в тестах — больше не нужен
   });
 });
+
+// --- шаг 2: что видит приложение (Н3), upstream, log_format (Н11) ---
+
+const unit = (name, bind) => `[Unit]\nDescription=${name}\n[Service]\nUser=shop\nWorkingDirectory=/srv/shop\nExecStart=/srv/shop/venv/bin/gunicorn --workers 1 --bind ${bind} config.wsgi:application\n[Install]\nWantedBy=multi-user.target\n`;
+const PROXY = `log_format timing '$remote_addr "$request" $status rt=$request_time urt=$upstream_response_time ua=$upstream_addr us=$upstream_status xff=$http_x_forwarded_for';
+upstream app {
+    server 127.0.0.1:8000;
+    server 127.0.0.1:8001;
+}
+server {
+    listen 81;
+    server_name shop.example;
+    access_log /var/log/nginx/shop.access.log timing;
+    error_log /var/log/nginx/shop.error.log;
+    location / { proxy_pass http://app; }
+    location /plain/ { proxy_pass http://127.0.0.1:8000/debug/headers/; }
+    location /params/ { include proxy_params; proxy_pass http://127.0.0.1:8000/debug/headers/; }
+    location /sock/ { include proxy_params; proxy_pass http://unix:/run/gunicorn.sock:/debug/headers/; }
+    location /host/ { proxy_set_header Host $host; proxy_pass http://127.0.0.1:8000/debug/headers/; }
+}
+`;
+function proxied() {
+  return shellFromSetup({
+    files: {
+      '/etc/nginx/sites-available/shop': PROXY,
+      '/etc/systemd/system/gunicorn.service': { content: unit('g1', '127.0.0.1:8000 --bind unix:/run/gunicorn.sock'), owner: 'root' },
+      '/etc/systemd/system/gunicorn2.service': { content: unit('g2', '127.0.0.1:8001'), owner: 'root' },
+      '/srv/shop/venv/bin/gunicorn': { content: '#!/srv/shop/venv/bin/python3\n', mode: '755' },
+    },
+    links: { '/etc/nginx/sites-enabled/shop': '/etc/nginx/sites-available/shop' },
+    services: { nginx: { active: true }, gunicorn: { active: true }, gunicorn2: { active: true } },
+  });
+}
+const meta = (sh, path, flags = '-H "Host: shop.example:81"') => JSON.parse(run(sh, `curl -s ${flags} http://127.0.0.1:81${path}`).out);
+
+describe('Н3: заголовки к приложению (/debug/headers/)', () => {
+  it('без proxy_set_header — Host $proxy_host, X-* нет; proxy_params — всё; location заменяет заголовки сервера', () => {
+    const sh = proxied();
+    assert.deepEqual(meta(sh, '/plain/'), {
+      HTTP_HOST: '127.0.0.1:8000', REMOTE_ADDR: '127.0.0.1', HTTP_X_REAL_IP: null,
+      HTTP_X_FORWARDED_FOR: null, HTTP_X_FORWARDED_PROTO: null, SERVER_PORT: '8000',
+    });
+    assert.deepEqual(meta(sh, '/params/'), {
+      HTTP_HOST: 'shop.example:81', REMOTE_ADDR: '127.0.0.1', HTTP_X_REAL_IP: '127.0.0.1',
+      HTTP_X_FORWARDED_FOR: '127.0.0.1', HTTP_X_FORWARDED_PROTO: 'http', SERVER_PORT: '8000',
+    });
+    assert.equal(meta(sh, '/params/', '-H "Host: shop.example" -H "X-Forwarded-For: 203.0.113.7"').HTTP_X_FORWARDED_FOR, '203.0.113.7, 127.0.0.1');
+    assert.deepEqual([meta(sh, '/host/').HTTP_HOST, meta(sh, '/host/').HTTP_X_REAL_IP], ['shop.example', null]);
+    const sock = meta(sh, '/sock/');
+    assert.deepEqual([sock.REMOTE_ADDR, sock.SERVER_PORT], ['', '81']);   // unix-сокет: адреса клиента нет
+    assert.equal(JSON.parse(run(sh, 'curl -s http://127.0.0.1:8000/debug/headers/').out).HTTP_HOST, '127.0.0.1:8000');
+  });
+
+  it('upstream: по кругу; упал один — запрос уходит на второй, упавший пропускается; упали все — no live upstreams', () => {
+    const sh = proxied();
+    assert.deepEqual([1, 2, 3, 4].map(() => meta(sh, '/debug/headers/', '').SERVER_PORT), ['8000', '8001', '8000', '8001']);
+    run(sh, 'sudo systemctl stop gunicorn2');
+    run(sh, 'curl -s http://127.0.0.1:81/a; curl -s http://127.0.0.1:81/b; curl -s http://127.0.0.1:81/c');
+    const log = run(sh, 'sudo tail -3 /var/log/nginx/shop.access.log').out;
+    assert.match(log, /"GET \/b HTTP\/1\.1" 404 rt=0\.001 urt=0\.000, 0\.001 ua=127\.0\.0\.1:8001, 127\.0\.0\.1:8000 us=502, 404 xff=-\n.*"GET \/c HTTP\/1\.1" 404 rt=0\.001 urt=0\.001 ua=127\.0\.0\.1:8000 us=404 xff=-\n$/);
+    assert.match(run(sh, 'sudo cat /var/log/nginx/shop.error.log').out, /^\S+ \S+ \[error\] \d+#\d+: \*\d+ connect\(\) failed \(111: Connection refused\) while connecting to upstream, client: 127\.0\.0\.1, server: shop\.example, request: "GET \/b HTTP\/1\.1", upstream: "http:\/\/127\.0\.0\.1:8001\/b", host: "127\.0\.0\.1:81"\n$/);
+    run(sh, 'sudo systemctl stop gunicorn');
+    assert.equal(run(sh, 'curl -s -o /dev/null -w %{http_code} http://127.0.0.1:81/d').out, '502');
+    assert.equal(run(sh, 'curl -s -o /dev/null -w %{http_code} http://127.0.0.1:81/e').out, '502');
+    assert.match(run(sh, 'sudo tail -1 /var/log/nginx/shop.error.log').out, /no live upstreams while connecting to upstream, .*upstream: "http:\/\/app\/e"/);
+    assert.match(run(sh, 'sudo tail -1 /var/log/nginx/shop.access.log').out, /ua=app us=502/);
+    assert.equal(run(sh, 'sudo test -e /var/log/nginx/error.log; echo $?').out, '1\n');   // error_log сайта — свой файл
+  });
+});
+
+describe('Н11: log_format и журналы', () => {
+  it('combined по умолчанию, escape (\\x22 и json), несколько access_log', () => {
+    const sh = server(`log_format j escape=json '{"s":"$status","q":"$request"}';\nserver {\n    listen 81;\n    access_log /var/log/nginx/j.log j;\n    access_log /var/log/nginx/k.log;\n    location / { return 200 ok; }\n}\n`);
+    run(sh, 'curl -s "http://127.0.0.1:81/a\\"b"');
+    assert.equal(run(sh, 'sudo cat /var/log/nginx/j.log').out, '{"s":"200","q":"GET /a\\"b HTTP/1.1"}\n');
+    assert.match(run(sh, 'sudo cat /var/log/nginx/k.log').out, /^127\.0\.0\.1 - - \[\d\d\/\w{3}\/\d{4}:[\d:]{8} \+0300\] "GET \/a\\x22b HTTP\/1\.1" 200 2 "-" "curl\/8\.5\.0"\n$/);
+  });
+
+  const cases = [
+    ['неизвестный формат', 'server {\n listen 81;\n access_log /var/log/nginx/x.log nosuch;\n}\n', '[emerg] unknown log format "nosuch" in /etc/nginx/sites-enabled/shop:3'],
+    ['combined уже есть', 'log_format combined "$status";\n', '[emerg] duplicate "log_format" name "combined" in /etc/nginx/sites-enabled/shop:1'],
+    ['log_format в server', 'server {\n listen 81;\n log_format a "$status";\n}\n', '[emerg] "log_format" directive is not allowed here in /etc/nginx/sites-enabled/shop:3'],
+    ['уровень error_log', 'server {\n listen 81;\n error_log /var/log/nginx/e.log debugx;\n}\n', '[emerg] invalid log level "debugx" in /etc/nginx/sites-enabled/shop:3'],
+  ];
+  for (const [name, site, expected] of cases) {
+    it(name, () => {
+      const sh = server(SITE);
+      sh.fs.as('root', () => sh.fs.writeFile('/etc/nginx/sites-available/shop', site));
+      assert.equal(firstError(sh), expected);
+    });
+  }
+
+  it('папки журнала нет — «syntax is ok», потом open() failed', () => {
+    const sh = server(SITE);
+    sh.fs.as('root', () => sh.fs.writeFile('/etc/nginx/sites-available/shop', 'server {\n listen 81;\n access_log /var/log/shop/access.log;\n}\n'));
+    assert.match(run(sh, 'sudo nginx -t').err, /^nginx: the configuration file \/etc\/nginx\/nginx\.conf syntax is ok\n\S+ \S+ \[emerg\] \d+#\d+: open\(\) "\/var\/log\/shop\/access\.log" failed \(2: No such file or directory\)\nnginx: configuration file \/etc\/nginx\/nginx\.conf test failed\n$/);
+    run(sh, 'sudo mkdir /var/log/shop');
+    assert.equal(run(sh, 'sudo nginx -t').code, 0);
+  });
+});

@@ -245,7 +245,11 @@ export function appAnswer(hostFs, container, request) {
   reloadIfChanged(hostFs, container);
   if (app.django || /get_wsgi_application|get_asgi_application/.test(text)) {
     answer = djangoAnswer(hostFs, container, request)
-      ?? appResponse({ comm: app.kind === 'gunicorn' ? 'gunicorn' : 'python', cmd: app.kind === 'runserver' ? 'runserver' : 'gunicorn' }, request.path);
+      ?? appResponse({ comm: app.kind === 'gunicorn' ? 'gunicorn' : 'python', cmd: app.kind === 'runserver' ? 'runserver' : 'gunicorn' }, request.path, {
+        // /debug/headers/: заголовки от nginx-контейнера или curl, адрес клиента — в сети Docker
+        headers: { Host: request.hostHeader ?? `${request.host ?? 'localhost'}:${request.port}`, ...(request.headers ?? {}) },   // Host от nginx — в headers
+        remoteAddr: request.client ?? '172.17.0.1', port: String(request.port ?? 8000),
+      });
   } else {
     // простой WSGI: return [b"…"] или ["…".encode()]
     const literal = /return\s*\[\s*b?(["'])((?:\\.|(?!\1).)*)\1/.exec(text)?.[2] ?? '';

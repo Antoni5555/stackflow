@@ -20,7 +20,7 @@ export class ConfError {
 
 const D = (ctx, args, kind = null) => ({ ctx, args, kind });
 const DIRECTIVES = {
-  user: D('M', '1-2'), worker_processes: D('M', '1'), pid: D('M', '1'), error_log: D('MHSL', '1+'),
+  user: D('M', '1-2'), worker_processes: D('M', '1'), pid: D('M', '1'), error_log: D('MHSL', '1-2'),
   include: D('MEHSLIU', '1'), load_module: D('M', '1'), worker_rlimit_nofile: D('M', '1'),
   daemon: D('M', '1', 'flag'), master_process: D('M', '1', 'flag'), env: D('M', '1'), pcre_jit: D('M', '1', 'flag'),
   events: D('M', '0', 'block'), http: D('M', '0', 'block'),
@@ -119,6 +119,18 @@ export function parseTime(text) {
   return parts.reduce((sum, m) => sum + Number(m[1]) * TIME_UNITS[m[2]], 0);
 }
 
+/**
+ * После разбора nginx открывает журналы: папки нет — [emerg] open() … (2: …) уже после
+ * «syntax is ok». dirExists(path) — есть ли папка. → ConfError или null.
+ */
+export function logFilesError(model, dirExists) {
+  for (const path of model.logFiles ?? []) {
+    const dir = path.slice(0, path.lastIndexOf('/')) || '/';
+    if (!dirExists(dir)) return new ConfError(`open() "${path}" failed (2: No such file or directory)`);
+  }
+  return null;
+}
+
 /** Регулярное выражение nginx (PCRE) → JS; ошибка — текст как у pcre2_compile. */
 export function compileRegex(source, caseless) {
   try {
@@ -195,7 +207,11 @@ function tokenize(text) {
 
 // --- разбор ---
 
-const newLevel = (type, extra = {}) => ({ type, set: {}, headers: null, proxyHeaders: null, errorPages: null, access: null, index: null, rules: null, ...extra });
+const newLevel = (type, extra = {}) => ({ type, set: {}, headers: null, proxyHeaders: null, errorPages: null, access: null, errorLog: null, index: null, rules: null, ...extra });
+
+/** Формат журнала combined — есть всегда (у nginx — встроенный). */
+export const COMBINED = '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
+const LOG_LEVELS = ['debug', 'info', 'notice', 'warn', 'error', 'crit', 'alert', 'emerg'];
 
 /**
  * Проверить и разобрать конфиг.
@@ -207,7 +223,10 @@ const newLevel = (type, extra = {}) => ({ type, set: {}, headers: null, proxyHea
 export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf', prefix = '/etc/nginx/', root = true, warnings = [] }) {
   const files = [];
   const main = newLevel('M');
-  const state = { stack: [main], http: null, events: false, upstreams: [], implicit: [], locations: [], variables: [], servers: [] };
+  const state = {
+    stack: [main], http: null, events: false, upstreams: [], implicit: [], locations: [], variables: [], servers: [],
+    formats: { combined: { text: COMBINED, escape: 'default' } }, logFiles: ['/var/log/nginx/error.log'],
+  };
   const fail = (text, where) => {
     throw new ConfError(text, where);
   };
@@ -476,9 +495,31 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
     index: (args, level) => {
       (level.index ??= []).push(...args);
     },
+    // несколько access_log на уровне — пишутся все; формат ищется сразу (объявлен выше — или ошибка)
     access_log: (args, level, where) => {
-      level.access = args[0] === 'off' ? false : args[0];
+      if (args[0] === 'off') {
+        level.access = [];
+        return;
+      }
+      const format = args[1] && !args[1].includes('=') ? args[1] : 'combined';
+      if (!(format in state.formats)) fail(`unknown log format "${format}"`, where);
+      (level.access ??= []).push({ path: args[0], format });
+      state.logFiles.push(args[0]);
       remember([args[0]], where);
+    },
+    log_format: (args, level, where) => {
+      const [name, ...rest] = args;
+      const escape = rest[0]?.startsWith('escape=') ? rest.shift().slice(7) : 'default';
+      if (!['default', 'json', 'none'].includes(escape)) fail(`unknown log format escaping "${escape}"`, where);
+      if (!rest.length) fail('invalid number of arguments in "log_format" directive', where);
+      if (name in state.formats) fail(`duplicate "log_format" name "${name}"`, where);
+      state.formats[name] = { text: rest.join(''), escape };
+      remember(rest, where);
+    },
+    error_log: (args, level, where) => {
+      if (args[1] && !LOG_LEVELS.includes(args[1])) fail(`invalid log level "${args[1]}"`, where);
+      level.errorLog = args[0];
+      if (args[0] !== 'stderr' && !args[0].startsWith('syslog:')) state.logFiles.push(args[0]);
     },
     root: (args, level, where) => {
       level.set.root = args;
@@ -561,7 +602,8 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
       headers: level.headers ?? parent?.headers ?? [],
       proxyHeaders: level.proxyHeaders ?? parent?.proxyHeaders ?? [],
       errorPages: level.errorPages ?? parent?.errorPages ?? {},
-      access: level.access ?? parent?.access ?? '/var/log/nginx/access.log',
+      access: level.access ?? parent?.access ?? [{ path: '/var/log/nginx/access.log', format: 'combined' }],
+      errorLog: level.errorLog ?? parent?.errorLog ?? '/var/log/nginx/error.log',
       autoindex: own.autoindex ? own.autoindex[0] === 'on' : parent?.autoindex ?? false,
       rules: level.rules ?? parent?.rules ?? [],
       tokens: own.server_tokens ? own.server_tokens[0] !== 'off' : parent?.tokens ?? true,
@@ -583,6 +625,8 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
     });
     return {
       v: 1,
+      formats: state.formats,
+      logFiles: [...new Set(state.logFiles)],
       types: httpConf.types ?? {},
       upstreams: Object.fromEntries(state.upstreams.map((upstream) => [upstream.name, upstream.servers])),
       servers: http.servers.map((server) => {

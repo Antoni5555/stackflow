@@ -7,7 +7,7 @@ import { APT } from '../linux/apt.js';
 import { FsError } from '../linux/fs.js';
 import { LOCAL, httpRequest } from '../linux/network.js';
 import { systemState } from '../linux/system.js';
-import { ConfError, parseConfig } from './config.js';
+import { ConfError, logFilesError, parseConfig } from './config.js';
 import { respond } from './http.js';
 
 export const SERVER = 'nginx/1.24.0 (Ubuntu)';
@@ -22,6 +22,8 @@ export function stamp(level, pid, text, ms = now()) {
   const d = mskDate(ms);
   return `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} [${level}] ${pid}#${pid}: ${text}`;
 }
+
+const isoTime = (ms = now()) => `${mskDate(ms).toISOString().slice(0, 19)}+03:00`;
 
 const accessTime = (ms = now()) => {
   const d = mskDate(ms);
@@ -74,10 +76,14 @@ export function hostResolver(fs) {
 // nginx.conf из прошлых версий тренажёра (без events) — в сохранённых песочницах
 const OLD_CONF = 'user www-data;\nworker_processes auto;\n\nhttp {\n    include /etc/nginx/sites-enabled/*;\n}\n';
 
-/** Старый учебный nginx.conf (его не правили) — заменить настоящим из пакета, иначе nginx не примет его. */
+/**
+ * Песочница прошлых версий: старый учебный nginx.conf (его не правили) — настоящим из пакета,
+ * иначе nginx его не примет; папка журналов /var/log/nginx — как после установки пакета.
+ */
 function upgradeOldConf(fs) {
   fs.as('root', () => {
     try {
+      if (fs.exists('/usr/sbin/nginx') && !fs.exists('/var/log/nginx')) fs.mkdirAs('/var/log/nginx', 'root');
       if (fs.readFile(CONF) !== OLD_CONF) return;
       fs.writeFile(CONF, APT.nginx.files[CONF]);
       for (const [path, text] of Object.entries(APT.nginx.files)) {
@@ -90,7 +96,8 @@ function upgradeOldConf(fs) {
 }
 
 /**
- * Проверка конфигов, как nginx -t: {ok, model, files, warnings, error}. error — ConfError.
+ * Проверка конфигов, как nginx -t: {ok, model, files, warnings, error, syntaxOk}. error — ConfError;
+ * syntaxOk — разбор прошёл, но журнал не открыть (nginx -t пишет «syntax is ok», потом ошибку).
  * root: false — запуск не от root (предупреждение про user).
  */
 export function check(fs, { root = true, conf = CONF } = {}) {
@@ -98,6 +105,15 @@ export function check(fs, { root = true, conf = CONF } = {}) {
   const warnings = [];
   try {
     const result = parseConfig({ ...configReader(fs), resolve: hostResolver(fs), root, conf, warnings });
+    const logs = logFilesError(result.model, (dir) => fs.as('root', () => {
+      try {
+        return fs.lookup(dir).type === 'dir';
+      } catch (e) {
+        if (e instanceof FsError) return false;
+        throw e;
+      }
+    }));
+    if (logs) return { ok: false, syntaxOk: true, error: logs, warnings, files: result.files };
     return { ok: true, ...result };
   } catch (e) {
     if (!(e instanceof ConfError)) throw e;
@@ -169,7 +185,7 @@ export function hostRespond(fs, master, request) {
     file: (path) => fileInfo(fs, path),
     upstream: (address, req) => {
       const target = upstreamTarget(fs, address);
-      const answer = httpRequest(fs, target, { ...req, hostHeader: req.headers.Host });
+      const answer = httpRequest(fs, target, { ...req, hostHeader: req.headers.Host, viaProxy: true });
       if (!answer.error) return answer;
       if (target.unix) {
         const exists = fs.as('root', () => fs.exists(target.unix));
@@ -177,8 +193,13 @@ export function hostRespond(fs, master, request) {
       }
       return { error: 'refused' };
     },
-    accessLog: (path, entry) => append(fs, path, `${entry.client} - - [${accessTime()}] "${entry.method} ${entry.uri} HTTP/1.1" ${entry.code} ${entry.bytes} "-" "curl/8.5.0"`),
-    errorLog: (text, fields) => append(fs, '/var/log/nginx/error.log', stamp('error', worker.pid, `*${connection} ${text}, client: ${fields.client}, server: ${fields.server}, request: "${fields.request}"${fields.upstream ? `, upstream: "${fields.upstream}"` : ''}${fields.host ? `, host: "${fields.host}"` : ''}`)),
+    timeLocal: () => accessTime(),
+    timeIso: () => isoTime(),
+    connection,
+    pid: worker.pid,
+    peers: (state.nginxPeers ??= {}),
+    accessLog: (path, line) => append(fs, path, line),
+    errorLog: (text, fields, path) => append(fs, path, stamp('error', worker.pid, `*${connection} ${text}, client: ${fields.client}, server: ${fields.server}, request: "${fields.request}"${fields.upstream ? `, upstream: "${fields.upstream}"` : ''}${fields.host ? `, host: "${fields.host}"` : ''}`)),
     next: (name) => {
       state.nginxRoundRobin ??= {};
       const n = state.nginxRoundRobin[name] ?? 0;

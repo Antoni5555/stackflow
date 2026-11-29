@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from apps.courses.services.content_loader import inline_setup_files
+
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTENT = ROOT / 'content'
@@ -39,7 +41,8 @@ def state_tasks():
                 and course_engine(path) != 'sql':
             tasks[str(path.relative_to(CONTENT))] = {
                 'engine': course_engine(path),
-                'setup': data['setup'], 'rules': check['expect'],
+                'setup': inline_setup_files(data['setup'], path),
+                'rules': check['expect'],
                 'solution': data['solution'],
             }
     return tasks

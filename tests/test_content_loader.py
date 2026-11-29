@@ -311,6 +311,29 @@ def test_state_setup_links(content_dir):
         ContentLoader(content_dir).load()
 
 
+def test_state_setup_file_from(content_dir):
+    """setup.files {путь: {from: файл}} — текст из файла рядом с задачей."""
+    rules = '    - path: /a\n      exists: false\n      fail: F\n'
+    task = content_dir / HELLO / '06-copy.yaml'
+    (task.parent / 'files').mkdir()
+    (task.parent / 'files' / 'access.log').write_text('1\n2\n', encoding='utf-8')
+    line = '    /srv/shop/config/a.ini: x\n'
+    log = '    /var/log/nginx/access.log: {from: files/access.log, owner: root}\n'
+    task.write_text((STATE_TASK % rules).replace(line, line + log, 1),
+                    encoding='utf-8')
+    ContentLoader(content_dir).load()
+
+    files = Exercise.objects.get(slug='copy').spec['setup']['files']
+    assert files['/var/log/nginx/access.log'] == {'owner': 'root', 'content': '1\n2\n'}
+    assert files['/srv/shop/config/a.ini'] == 'x'
+
+    outside = log.replace('files/access.log', '../../../etc/passwd')
+    task.write_text((STATE_TASK % rules).replace(line, line + outside, 1),
+                    encoding='utf-8')
+    with pytest.raises(ContentError, match='from — файл рядом с задачей'):
+        ContentLoader(content_dir).load()
+
+
 def test_state_services_processes_and_rules(content_dir):
     """setup.services/processes и правила service, process — учебный systemd."""
     rules = ('    - service: gunicorn\n      active: true\n      fail: F\n'

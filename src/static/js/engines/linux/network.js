@@ -108,8 +108,11 @@ const STATUS_TEXT = {
 const httpDate = () => new Date(now()).toUTCString();
 const utf8 = (text) => new TextEncoder().encode(text).length;
 
-/** Ответ Django-приложения (gunicorn или runserver). */
-export function appResponse(proc, path) {
+/**
+ * Ответ Django-приложения (gunicorn или runserver). req — что пришло: headers (заголовки),
+ * remoteAddr (REMOTE_ADDR: адрес клиента; через unix-сокет — пусто), port — где слушает.
+ */
+export function appResponse(proc, path, req = {}) {
   const server = proc.comm === 'gunicorn' ? 'gunicorn' : 'WSGIServer/0.2 CPython/3.12.3';
   const headers = (type, length) => [['Server', server], ['Date', httpDate()], ['Content-Type', type], ['Content-Length', String(length)]];
   const redirect = (code, location) => ({
@@ -123,6 +126,17 @@ export function appResponse(proc, path) {
   if (route.startsWith('/admin/login/')) {
     const body = '<!DOCTYPE html>\n<html lang="ru">\n<head><title>Войти | Административный сайт Django</title></head>\n<body><h1>Администрирование Django</h1></body>\n</html>\n';
     return { code: 200, headers: headers('text/html; charset=utf-8', utf8(body)), body };
+  }
+  // отладочный адрес учебного проекта: что Django видит в request.META (заголовки от nginx)
+  if (route === '/debug/headers/') {
+    const header = (name) => Object.entries(req.headers ?? {}).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] ?? null;
+    const meta = {
+      HTTP_HOST: header('Host'), REMOTE_ADDR: req.remoteAddr ?? '127.0.0.1',
+      HTTP_X_REAL_IP: header('X-Real-IP'), HTTP_X_FORWARDED_FOR: header('X-Forwarded-For'),
+      HTTP_X_FORWARDED_PROTO: header('X-Forwarded-Proto'), SERVER_PORT: req.port ?? '8000',
+    };
+    const body = `${JSON.stringify(meta, null, 2)}\n`;
+    return { code: 200, headers: headers('application/json', utf8(body)), body };
   }
   if (route === '/health/') {
     const body = '{"status": "ok"}';
@@ -146,8 +160,8 @@ export function appResponse(proc, path) {
 const GUNICORN_500 = '<html>\n  <head>\n    <title>Internal Server Error</title>\n  </head>\n  <body>\n    <h1><p>Internal Server Error</p></h1>\n    \n  </body>\n</html>\n';
 
 /** Приложение с учётом времени: gunicorn убивает воркер дольше --timeout (Gunicorn 23 — ответ 500). */
-function appAnswer(fs, proc, path) {
-  const answer = appResponse(proc, path);
+function appAnswer(fs, proc, path, req = {}) {
+  const answer = appResponse(proc, path, req);
   if (!answer.delay || proc.comm !== 'gunicorn') return answer;
   const timeout = Number(/(?:--timeout|-t)[=\s]+(\d+)/.exec(proc.cmd)?.[1] ?? 30) * 1000;
   if (answer.delay <= timeout) return answer;
@@ -199,7 +213,15 @@ export function httpRequest(fs, target, req) {
       client, body: req.body ?? null, headers: req.headers ?? {},
     });
   }
-  if (proc.comm === 'gunicorn' || /runserver/.test(proc.cmd)) return appAnswer(fs, proc, req.path);
+  if (proc.comm === 'gunicorn' || /runserver/.test(proc.cmd)) {
+    // через unix-сокет gunicorn не знает адреса клиента; SERVER_PORT — из Host (сокет) или где слушает
+    const hostPort = /:(\d+)$/.exec(req.hostHeader ?? '')?.[1];
+    return appAnswer(fs, proc, req.path, {
+      headers: { Host: req.hostHeader, ...(req.headers ?? {}) },
+      remoteAddr: target.unix ? '' : target.ip === '::1' ? '::1' : target.ip === SERVER_IP ? SERVER_IP : '127.0.0.1',
+      port: target.unix ? hostPort ?? '80' : String(target.port),
+    });
+  }
   if (proc.comm === 'postgres') return { error: [52, 'Empty reply from server'] };
   return { error: [1, 'Received HTTP/0.9 when not allowed'] };
 }
@@ -356,14 +378,16 @@ export const curl = {
       currentHost = host;
       // адрес контейнера Docker (имя в сети, 172.17.0.2, localhost внутри контейнера)
       const hooked = socket ? null
-        : connectHooks.reduce((found, hook) => found ?? hook(ctx, { host, port, method: opts.method, path, hostHeader, headers, body }), null);
+        : connectHooks.reduce((found, hook) => found ?? hook(ctx, { host, port, method: opts.method, path, hostHeader: hostHeader ?? undefined, headers: { 'User-Agent': 'curl/8.5.0', Accept: '*/*', ...headers }, body }), null);
       if (hooked?.unresolved) return { out, err: `${err}curl: (6) Could not resolve host: ${host}\n`, code: 6 };
       const ip = hooked?.ip ?? resolveName(ctx.fs, host);
       if (!socket && !ip) return { out, err: `${err}curl: (6) Could not resolve host: ${host}\n`, code: 6 };
       const target = socket ? { unix: socket, host, port } : { host, ip, port };
       const sentHost = hostHeader ?? `${host}${port === (scheme === 'https' ? 443 : 80) ? '' : `:${port}`}`;
       if (opts.verbose) err += `*   Trying ${socket ?? `${ip}:${port}`}...\n`;
-      const ask = () => (hooked ? hooked.answer() : httpRequest(ctx.fs, target, { method: opts.method, path, hostHeader: sentHost, headers, body }));
+      // как curl: User-Agent и Accept есть всегда
+      const sent = { 'User-Agent': 'curl/8.5.0', Accept: '*/*', ...headers };
+      const ask = () => (hooked ? hooked.answer() : httpRequest(ctx.fs, target, { method: opts.method, path, hostHeader: sentHost, headers: sent, body }));
       if (scheme === 'https' && !socket) {
         const answer = ask();
         if (answer.error) return { out, err: `${err}curl: (${answer.error[0]}) ${answer.error[1]}\n`, code: answer.error[0] };

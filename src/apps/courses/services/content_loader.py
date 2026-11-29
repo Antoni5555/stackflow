@@ -324,11 +324,35 @@ def validate_dom_rules(rules, path):
             raise ContentError(path, f'правило {number}: нужен selector или must_match')
 
 
+def inline_setup_files(setup, path):
+    """setup.files: {путь: {from: файл}} — текст из файла рядом с задачей.
+
+    Готовый журнал на сотни строк не пишем в YAML. Файл — внутри папки задачи;
+    from заменяется на content.
+    """
+    files = setup.get('files') if isinstance(setup, dict) else None
+    if not isinstance(files, dict):
+        return setup
+    base = path.parent.resolve()
+    for target, value in files.items():
+        if not isinstance(value, dict) or 'from' not in value:
+            continue
+        source = (base / str(value['from'])).resolve()
+        if base not in source.parents or not source.is_file():
+            raise ContentError(
+                path, f'setup.files {target}: from — файл рядом с задачей '
+                f'({value["from"]} не найден)',
+            )
+        rest = {key: item for key, item in value.items() if key != 'from'}
+        files[target] = {**rest, 'content': source.read_text(encoding='utf-8')}
+    return setup
+
+
 def validate_state(spec, path):
     """Задача в терминале: форма setup и правил. Сами правила проверяет браузер
     (js/engines/linux/checker.js, для Git — engines/git/checker.js), эталон
     прогоняет тест сайта через Node."""
-    setup = spec['setup']
+    setup = inline_setup_files(spec['setup'], path)
     if not isinstance(setup, dict) or set(setup) - STATE_SETUP_KEYS:
         unknown = set(setup) - STATE_SETUP_KEYS if isinstance(setup, dict) else set()
         raise ContentError(path, f'setup: неизвестные ключи {sorted(unknown)}')
