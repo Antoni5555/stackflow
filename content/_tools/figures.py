@@ -4821,6 +4821,7 @@ def nginx_configs_fig():
 
 
 NG2 = ROOT / "nginx" / "02-config"
+NG5 = ROOT / "nginx" / "05-debug"
 
 
 def server_select_fig():
@@ -4940,6 +4941,53 @@ def limits_fig():
     f.save(out(NG2 / "05-uploads" / "img" / "limits.svg"))
 
 
+def log_line_fig():
+    f = Figure(880, 300, "Строка access.log в формате combined и номера полей для cut -d' ' -f")
+    parts = [("192.0.2.15", "1", "IP клиента"), ("- -", "2–3", "логин"),
+             ("[29/Nov/2026:15:12:04", "4", "время"), ("+0300]", "5", "пояс"),
+             ('"GET', "6", "метод"), ("/cart/", "7", "адрес"), ('HTTP/1.1"', "8", "протокол"),
+             ("502", "9", "код"), ("166", "10", "байт"), ('"https://…"', "11", "откуда"),
+             ('"Mozilla/5.0 …"', "12+", "браузер")]
+    x = 20
+    widths = [96, 40, 170, 60, 44, 56, 82, 40, 40, 92, 130]
+    for (text, num, label), w in zip(parts, widths):
+        style = ("err", "errt") if num == "9" else ("box2", "cs")
+        f.box(x, 40, w - 4, 44, text, style[0], style[1], rx=6)
+        f.text(x + 4, 110, num, "t")
+        f.text(x + 4, 134, label, "s")
+        x += w
+    f.box(20, 170, 840, 96, "", "box")
+    f.text(36, 196, "cut -d' ' -f1  — IP;   -f7 — адрес;   -f9 — код ответа", "cs")
+    f.text(36, 224, "… | sort | uniq -c | sort -rn | head  — «топ»: сколько раз встречается каждое значение", "cs")
+    f.text(36, 252, "Браузер (поле 12+) содержит пробелы — его режут по кавычкам: cut -d'\"' -f6", "s")
+    f.save(out(NG5 / "01-logs" / "img" / "log-line.svg"))
+
+
+def incident_fig():
+    f = Figure(880, 400, "Разбор аварии: кто ответил, что в журнале, что чинить")
+    f.box(20, 20, 840, 44, "curl -I http://localhost/…  — код ответа и заголовок Server", "acc", "onacc", rx=8)
+    cols = [
+        ("Нет ответа", ["curl: (7) Failed", "to connect", "", "systemctl status nginx", "sudo nginx -t"], ["Nginx", "не запущен"]),
+        ("502 / 504", ["error.log:", "connect() failed (111)", "upstream timed out", "ss -tlnp, journalctl", "-u gunicorn"], ["Gunicorn: не тот", "адрес, упал, долго"]),
+        ("403 / 404 / 413", ["error.log:", "open() … failed (13)", "open() … failed (2)", "too large body", ""], ["права, путь", "alias/root, лимит"]),
+        ("500", ["error.log пуст", "journalctl -u gunicorn:", "трейсбек Django", "или WORKER TIMEOUT", ""], ["код Django", "или --timeout"]),
+        ("curl: (47)", ["curl -IL --max-redirs 5", "цепочка Location", "по кругу", "", ""], ["редиректы", "друг на друга"]),
+    ]
+    for i, (title, lines, cause) in enumerate(cols):
+        x = 20 + i * 170
+        f.arrow(f"M{x + 77} 64V88")
+        f.box(x, 90, 158, 200, "", "box2")
+        f.text(x + 12, 116, title, "t")
+        for j, line in enumerate(lines):
+            if line:
+                f.text(x + 12, 146 + j * 24, line, "s")
+        f.box(x, 304, 158, 64, "", "err")
+        for j, line in enumerate(cause):
+            f.text(x + 12, 330 + j * 22, line, "errt")
+    f.text(20, 392, "Сначала код и кто ответил, потом журнал того, кто ответил, и только потом — правка конфига.", "s")
+    f.save(out(NG5 / "02-incidents" / "img" / "incidents.svg"))
+
+
 def root_alias_fig():
     f = Figure(880, 340, "root дописывает адрес целиком, alias заменяет совпавшее начало")
     f.box(20, 20, 840, 44, "запрос: /static/css/main.css      location /static/ { … }", "acc", "onacc", rx=8)
@@ -5027,6 +5075,6 @@ if __name__ == "__main__":
                   volumes_env_fig, dev_compose_fig, stack_fig,
                   maintenance_fig,
                   request_path_fig, nginx_gunicorn_fig, nginx_configs_fig,
-                  server_select_fig, location_select_fig, proxy_headers_fig, root_alias_fig, limits_fig):
+                  server_select_fig, location_select_fig, proxy_headers_fig, root_alias_fig, limits_fig, log_line_fig, incident_fig):
         build()
     print("ok")

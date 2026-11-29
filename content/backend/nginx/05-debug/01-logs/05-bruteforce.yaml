@@ -1,0 +1,78 @@
+title: "Кто подбирает пароль"
+type: exercise
+difficulty: 2
+pitfall: "Неудачный вход в Django отвечает 200 — подбор ищут по числу POST-запросов к форме с одного IP."
+statement: |
+  Менеджеру магазина пришло письмо «Подозрительные попытки входа в админку». Журнал Nginx за день — `/var/log/nginx/access.log`. Форма входа — адрес `/admin/login/`, пароль отправляется методом POST.
+
+  Найдите IP, с которого форму входа отправляли чаще всего. Последняя команда должна вывести **одну строку**: число попыток и адрес, как это делает `uniq -c`.
+setup:
+  cwd: /home/shop
+  now: 2026-11-29 16:00
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+    /var/log/nginx/access.log:
+      from: files/access.log
+      owner: root
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - output_matches: '^\s*137 203\.0\.113\.77\s*$'
+      fail: "Нужна одна строка «число адрес» для самого активного IP. Отберите POST-запросы к /admin/login/, вырежьте IP (cut -d' ' -f1), посчитайте sort | uniq -c | sort -rn и оставьте первую строку (head -n 1)."
+    - output_matches: '(?<![\s\S])(?![\s\S]*\n\s*\d+ \d)'
+      fail: "Выведено несколько строк — оставьте только первую: head -n 1."
+solution: |
+  grep 'POST /admin/login/' /var/log/nginx/access.log | cut -d' ' -f1 | sort | uniq -c | sort -rn | head -n 1
+hints:
+  - "Строки с отправкой формы: `grep 'POST /admin/login/' /var/log/nginx/access.log`."
+  - "IP — первое поле: `cut -d' ' -f1`. Подсчёт одинаковых: `sort | uniq -c`, затем `sort -rn` — по убыванию."
+explanation: |
+  `203.0.113.77` отправил форму 137 раз за 15 минут, с программы `python-requests` — это подбор пароля. Все ответы — 200: Django показывает форму снова. Дальше — закрыть адрес в Nginx (`deny`), ограничить частоту запросов к `/admin/login/` (`limit_req`) или спрятать админку за VPN (тема «Ограничение доступа»).

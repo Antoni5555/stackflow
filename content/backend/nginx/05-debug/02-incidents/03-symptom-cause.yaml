@@ -1,0 +1,19 @@
+title: "Запись и причина"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Номер в скобках — код ошибки системы: 2 — файла нет, 13 — нет прав, 111 — порт никто не слушает."
+statement: |
+  Статика магазина отвечает 403. В `error.log`:
+  ```
+  open() "/srv/shop/static/css/main.css" failed (13: Permission denied)
+  ```
+  Что это значит?
+options:
+  - "Файла `main.css` нет — нужно выполнить `collectstatic`"
+  - "Файл есть, но пользователю `www-data` не хватает прав: `x` на какой-то папке пути или `r` на файле"
+  - "Gunicorn запретил доступ к статике"
+  - "Ошибка в `alias`: путь собран неверно"
+answer: [1]
+explanation: |
+  Код `13: Permission denied` — файл существует, но читать его запрещено. Читает статику рабочий процесс Nginx от `www-data`. Проверяют права по всему пути: `ls -ld /srv /srv/shop /srv/shop/static …` и `ls -l` на файл. Для «нет файла» или неверного пути код был бы `2: No such file or directory`, а путь в записи показал бы, куда смотрел Nginx.

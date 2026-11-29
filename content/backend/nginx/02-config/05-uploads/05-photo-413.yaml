@@ -5,9 +5,9 @@ pitfall: "413 отвечает Nginx, а не Django: по умолчанию cl
 statement: |
   Менеджер загружает фото товара `photo.jpg` (3 МБ, лежит в домашней папке) и получает ошибку 413. Фото с телефонов бывают до 8 МБ. Разрешите загрузку файлов до 10 МБ, не снимая ограничение совсем.
 
-  Учебный Django принимает файлы на любой адрес. Последней командой отправьте фото и покажите код ответа:
+  Загрузку принимает адрес `/upload/`. Последней командой отправьте фото и покажите код ответа:
   ```
-  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/upload/
   ```
 setup:
   cwd: /home/shop
@@ -77,12 +77,12 @@ check:
       active: true
       fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
     - output_matches: '^200$'
-      fail: "Последняя команда — curl -s -o /dev/null -w \"%{http_code}\\n\" -F \"image=@photo.jpg\" http://localhost/ — должна вернуть 200. Всё ещё 413? Лимит меньше 3 МБ или конфиг не перечитан (sudo systemctl reload nginx)."
+      fail: "Последняя команда — curl -s -o /dev/null -w \"%{http_code}\\n\" -F \"image=@photo.jpg\" http://localhost/upload/ — должна вернуть 200. Всё ещё 413? Лимит меньше 3 МБ или конфиг не перечитан (sudo systemctl reload nginx)."
 solution: |
   sudo sed -i 's|    server_name shop.example localhost;|    server_name shop.example localhost;\n    client_max_body_size 10m;|' /etc/nginx/sites-available/shop
   sudo nginx -t
   sudo systemctl reload nginx
-  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+  curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/upload/
 hints:
   - "Кто ответил 413? Посмотрите `sudo tail -n 1 /var/log/nginx/error.log`."
   - "Размер тела ограничивает `client_max_body_size` (по умолчанию 1m). Добавьте `client_max_body_size 10m;` в блок `server`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."

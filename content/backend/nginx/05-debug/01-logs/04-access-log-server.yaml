@@ -1,0 +1,21 @@
+title: "Пропал общий журнал"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "access_log на уровне server заменяет журналы уровня http, а не добавляется к ним."
+statement: |
+  В `nginx.conf` (контекст `http`) — `access_log /var/log/nginx/access.log;`. В сайт магазина добавили строку:
+  ```nginx
+  server {
+      ...
+      access_log /var/log/nginx/shop.timing.log timing;
+  ```
+  После `reload` в `shop.timing.log` пишутся запросы магазина. Что с `access.log`?
+options:
+  - "Запросы магазина пишутся в оба файла"
+  - "Запросы магазина в `access.log` больше не попадают: `access_log` в `server` заменил журнал уровня `http`"
+  - "`access.log` перестанет писаться для всех сайтов"
+  - "`nginx -t` откажет: два `access_log` нельзя"
+answer: [1]
+explanation: |
+  Как и `proxy_set_header`, `access_log` наследуется, только если на текущем уровне своих нет. Для магазина теперь действует только `shop.timing.log`; другие сайты по-прежнему пишут в `access.log`. Чтобы писать в оба, в `server` перечисляют обе строки: `access_log /var/log/nginx/access.log;` и `access_log /var/log/nginx/shop.timing.log timing;`.

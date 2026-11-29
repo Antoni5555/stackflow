@@ -1,0 +1,59 @@
+- title: Кто ходит на сайт
+  text: |
+    По журналу `/var/log/nginx/access.log` выведите четыре самые частые строки браузера (User-Agent) с числом запросов.
+  answer: |
+    Ответ:
+    ```bash
+    cut -d'"' -f6 /var/log/nginx/access.log | sort | uniq -c | sort -rn | head -n 4
+    ```
+    Результат:
+    ```
+        137 python-requests/2.32.3
+         69 Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+         57 Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+         51 Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1
+    ```
+    Строка браузера содержит пробелы, поэтому режем по кавычкам: шестое поле — между пятой и шестой `"`. На первом месте — не браузер, а скрипт на Python: тот самый подбор пароля.
+- title: Что искал сканер
+  text: |
+    Выведите IP и адрес всех запросов, получивших 404.
+  answer: |
+    Ответ:
+    ```bash
+    grep '" 404 ' /var/log/nginx/access.log | cut -d' ' -f1,7
+    ```
+    Результат:
+    ```
+    203.0.113.45 /wp-login.php
+    203.0.113.45 /.env
+    203.0.113.45 /.git/config
+    203.0.113.45 /phpmyadmin/
+    203.0.113.45 /xmlrpc.php
+    203.0.113.45 /admin.php
+    203.0.113.45 /config.php
+    203.0.113.45 /.aws/credentials
+    203.0.113.45 /backup.zip
+    203.0.113.45 /wp-admin/
+    ```
+    Один адрес перебирает известные пути WordPress, файлы с паролями и архивы — это сканер уязвимостей, такие приходят на любой сайт. Все ответы — 404, значит, ничего лишнего наружу не торчит. `cut -f1,7` выводит два поля через тот же разделитель.
+- title: Ошибки 15-го часа по адресам
+  text: |
+    Разбейте ответы 5xx за 29 ноября с 15:00 до 15:59 по адресу и коду: сколько раз каждый адрес получил каждый код.
+  answer: |
+    Ответ:
+    ```bash
+    grep '" 5[0-9][0-9] ' /var/log/nginx/access.log | grep '29/Nov/2026:15:' | cut -d' ' -f7,9 | sort | uniq -c | sort -rn
+    ```
+    Результат:
+    ```
+          4 /product/105/ 502
+          2 /product/7/ 502
+          2 /product/41/ 502
+          2 /catalog/phones/ 502
+          2 /cart/ 502
+          2 /admin/orders/export/ 504
+          1 /search/?q=usb 502
+          1 /search/?q=%27 500
+          1 /product/12/ 502
+    ```
+    502 размазаны по всему сайту — упало приложение целиком (выкладка). 504 — только выгрузка заказов: она дольше таймаута. 500 — поиск с кавычкой `%27` в запросе: ошибка в коде Django, трейсбек — в `journalctl -u gunicorn`.

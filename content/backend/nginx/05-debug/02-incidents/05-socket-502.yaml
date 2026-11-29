@@ -1,0 +1,89 @@
+title: "502 после переезда на сокет"
+type: exercise
+difficulty: 2
+pitfall: "502 при работающем Gunicorn — адрес в proxy_pass не совпадает с --bind."
+statement: |
+  Коллега перевёл Gunicorn на unix-сокет «для скорости» и перезапустил службу. Теперь магазин отвечает 502, хотя `systemctl status gunicorn` показывает `active (running)`.
+
+  Найдите причину и почините сайт, не возвращая Gunicorn на TCP-порт. Последней командой покажите главную:
+  ```
+  curl -s http://localhost/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        RuntimeDirectory=gunicorn
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind unix:/run/gunicorn/gunicorn.sock config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/systemd/system/gunicorn.service
+      contains: '--bind unix:/run/gunicorn/gunicorn\.sock'
+      fail: "Gunicorn должен остаться на сокете /run/gunicorn/gunicorn.sock — чините Nginx, а не unit-файл."
+    - service: gunicorn
+      active: true
+      fail: "Gunicorn не работает — запустите его: sudo systemctl start gunicorn."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '<h1>Магазин</h1>'
+      fail: "Последняя команда — curl -s http://localhost/ — должна показать магазин. Где слушает Gunicorn, видно в systemctl status gunicorn (строка Listening at); это же значение нужно в proxy_pass."
+solution: |
+  sudo sed -i 's|proxy_pass http://127.0.0.1:8000;|proxy_pass http://unix:/run/gunicorn/gunicorn.sock;|' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s http://localhost/
+hints:
+  - "Что пишет `sudo tail -n 1 /var/log/nginx/error.log`? Куда Nginx пытается подключиться?"
+  - "Где слушает Gunicorn: `systemctl status gunicorn | grep Listening`."
+  - "`proxy_pass http://unix:/run/gunicorn/gunicorn.sock;` в `location /`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  Gunicorn теперь слушает `unix:/run/gunicorn/gunicorn.sock`, а Nginx по-прежнему стучится в `127.0.0.1:8000`, где никого нет: `connect() failed (111: Connection refused)`. Сокет в `proxy_pass` пишут так: `http://unix:/путь/к/сокету;`. `RuntimeDirectory=gunicorn` в unit-файле создаёт папку `/run/gunicorn/` при запуске службы — в саму `/run` пользователь `shop` писать не может. Через сокет Django не видит IP клиента в `REMOTE_ADDR` — только в заголовках из `proxy_params`.

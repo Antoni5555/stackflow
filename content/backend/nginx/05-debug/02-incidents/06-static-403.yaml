@@ -1,0 +1,96 @@
+title: "Стили отвечают 403"
+type: exercise
+difficulty: 2
+pitfall: "Статику читает www-data: ему нужен x на каждой папке пути, а не права на запись."
+statement: |
+  После выкладки скрипты магазина (`/static/js/app.js`) работают, а стили (`/static/css/main.css`) отвечают `403 Forbidden`. Права у остальных папок статики — `755`, у файлов — `644`.
+
+  Найдите причину по журналу Nginx и почините, не давая лишних прав. Последней командой покажите заголовки стилей:
+  ```
+  curl -I http://localhost/static/css/main.css
+  ```
+setup:
+  cwd: /home/shop
+  dirs:
+    /srv/shop/static/css:
+      owner: shop
+      mode: '750'
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css:
+      content: |
+        body {}
+      owner: shop
+    /srv/shop/static/js/app.js:
+      content: |
+        console.log(1);
+      owner: shop
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /srv/shop/static/css
+      mode: '755'
+      fail: "Права папки /srv/shop/static/css должны быть как у остальных папок статики — 755: www-data нужен x, чтобы войти в папку, и r, чтобы видеть файлы."
+    - path: /srv/shop/static/css/main.css
+      mode: '644'
+      fail: "Права файла main.css менять не нужно — оставьте 644, как у остальных файлов."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '^HTTP/1\.1 200 OK'
+      fail: "Последняя команда — curl -I http://localhost/static/css/main.css — должна получить 200."
+solution: |
+  sudo chmod 755 /srv/shop/static/css
+  curl -I http://localhost/static/css/main.css
+hints:
+  - "`sudo tail -n 1 /var/log/nginx/error.log` — код в скобках: 13 значит «нет прав»."
+  - "Сравните права папок: `ls -ld /srv/shop/static/css /srv/shop/static/js`."
+  - "`sudo chmod 755 /srv/shop/static/css` (у папки владелец `shop`, можно и без `sudo`)."
+explanation: |
+  В `error.log` — `open() "/srv/shop/static/css/main.css" failed (13: Permission denied)`. Файл читаемый (`644`), но у папки `css` права `750`: «остальным», а значит и `www-data`, закрыт вход (`x`). `chmod 755` возвращает права как у соседней `js`. `chmod 777` тоже убрал бы 403, но дал бы всем право записи — так делать нельзя.

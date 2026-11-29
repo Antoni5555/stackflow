@@ -1,10 +1,10 @@
 - title: Сколько отказов 413
   text: |
-    Отправьте фото `photo.jpg` (3 МБ) на сайт дважды: формой (`-F`) на `/` и «сырым» телом (`--data-binary`) на `/api/upload/`. Затем посчитайте в `access.log` ответы 413 и покажите их строки.
+    Отправьте фото `photo.jpg` (3 МБ) на сайт дважды: формой (`-F`) на `/upload/` и «сырым» телом (`--data-binary`) на `/api/upload/`. Затем посчитайте в `access.log` ответы 413 и покажите их строки.
   answer: |
     Ответ:
     ```bash
-    curl -s -o /dev/null -F "image=@photo.jpg" http://localhost/
+    curl -s -o /dev/null -F "image=@photo.jpg" http://localhost/upload/
     curl -s -o /dev/null --data-binary @photo.jpg http://localhost/api/upload/
     grep -c " 413 " /var/log/nginx/access.log
     grep " 413 " /var/log/nginx/access.log
@@ -12,7 +12,7 @@
     Результат двух последних команд:
     ```
     2
-    127.0.0.1 - - [29/Nov/2026:19:32:35 +0300] "POST / HTTP/1.1" 413 192 "-" "curl/8.5.0"
+    127.0.0.1 - - [29/Nov/2026:19:32:35 +0300] "POST /upload/ HTTP/1.1" 413 192 "-" "curl/8.5.0"
     127.0.0.1 - - [29/Nov/2026:19:32:35 +0300] "POST /api/upload/ HTTP/1.1" 413 192 "-" "curl/8.5.0"
     ```
     Пробелы вокруг `413` в шаблоне нужны, чтобы не поймать число внутри адреса или размера. `192` — размер страницы ошибки Nginx.
@@ -27,7 +27,7 @@
     ```
     Результат:
     ```
-    2026/11/29 19:32:40 [error] 1211#1211: *1 client intended to send too large body: 3145928 bytes, request: "POST / HTTP/1.1"
+    2026/11/29 19:32:40 [error] 1211#1211: *1 client intended to send too large body: 3145928 bytes, request: "POST /upload/ HTTP/1.1"
     2026/11/29 19:32:40 [error] 1211#1211: *2 client intended to send too large body: 3145728 bytes, request: "POST /api/upload/ HTTP/1.1"
     -rw-r--r-- 1 shop shop 3145728 Nov 29 19:32 photo.jpg
     ```

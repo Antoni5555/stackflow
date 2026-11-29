@@ -41,20 +41,20 @@ reading_time: 12
 | Gunicorn | `--timeout` | `30` секунд |
 
 ## На практике
-Задача: в магазине не загружается фото товара на 3 МБ и падает годовой отчёт. Учебный Django принимает файлы на любой адрес, а отчёт — адрес `/slow/?seconds=N`: он отвечает через N секунд. Время в тренажёре идёт мгновенно, но часы показывают, сколько бы прошло. Вывод — из тренажёра курса.
+Задача: в магазине не загружается фото товара на 3 МБ и падает годовой отчёт. Фото принимает адрес `/upload/` учебного проекта, отчёт — адрес `/slow/?seconds=N`: он отвечает через N секунд. Время в тренажёре идёт мгновенно, но часы показывают, сколько бы прошло. Вывод — из тренажёра курса.
 
 ### Шаг 1. 413 на фото
 Отправляем файл, как это сделала бы форма (`-F` — `multipart/form-data`), и смотрим журнал:
 ```bash
 ls -lh photo.jpg
-curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/upload/
 sudo tail -n 1 /var/log/nginx/error.log
 ```
 Результат:
 ```
 -rw-r--r-- 1 shop shop 3.0M Nov 29 19:30 photo.jpg
 413
-2026/11/29 19:30:00 [error] 1211#1211: *1 client intended to send too large body: 3145928 bytes, client: 127.0.0.1, server: shop.example, request: "POST / HTTP/1.1", host: "localhost"
+2026/11/29 19:30:00 [error] 1211#1211: *1 client intended to send too large body: 3145928 bytes, client: 127.0.0.1, server: shop.example, request: "POST /upload/ HTTP/1.1", host: "localhost"
 ```
 Тело чуть больше файла: `multipart` добавляет границы и заголовки части.
 
@@ -64,7 +64,7 @@ sudo tail -n 1 /var/log/nginx/error.log
 sudo sed -i 's|    server_name shop.example localhost;|    server_name shop.example localhost;\n    client_max_body_size 10m;|' /etc/nginx/sites-available/shop
 sudo nginx -t
 sudo systemctl reload nginx
-curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/
+curl -s -o /dev/null -w "%{http_code}\n" -F "image=@photo.jpg" http://localhost/upload/
 ```
 Результат:
 ```

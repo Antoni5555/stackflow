@@ -1,0 +1,15 @@
+title: "Где искать 500"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "500 от Django для Nginx — обычный ответ: в error.log Nginx пусто, трейсбек в журнале Gunicorn."
+statement: |
+  Страница заказа отвечает `500 Internal Server Error`. В `/var/log/nginx/error.log` за это время нет ни одной записи. Где искать причину?
+options:
+  - "Нигде: без записи в `error.log` причину не узнать"
+  - "В `journalctl -u gunicorn` — трейсбек Django или `WORKER TIMEOUT`"
+  - "В `access.log`: там будет текст ошибки"
+  - "В `sudo nginx -t`"
+answer: [1]
+explanation: |
+  500 вернул Gunicorn: упал код Django или воркер убит по таймауту. Nginx получил ответ и честно передал его клиенту, поэтому в его `error.log` пусто, а в `access.log` — только код 500. Причину пишет Gunicorn: `journalctl -u gunicorn` (или файл журнала Django, если он настроен).

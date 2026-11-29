@@ -1,0 +1,92 @@
+title: "Сайт лежит после restart"
+type: exercise
+difficulty: 2
+pitfall: "restart с битым конфигом останавливает Nginx; причину пишет nginx -t с файлом и строкой."
+statement: |
+  Коллега добавил кэширование статики, сделал `sudo systemctl restart nginx` — и магазин перестал открываться совсем: `curl: (7) Failed to connect`.
+
+  Почините конфиг, сохранив заголовок `Cache-Control` для статики, и запустите Nginx. Последней командой покажите заголовки стилей:
+  ```
+  curl -I http://localhost/static/css/main.css
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+
+            location /static/ {
+                alias /srv/shop/static/;
+                add_header Cache-Control "public, max-age=86400";
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: false
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      not_contains: 'location\s+/static/[\s\S]*location\s+/static/'
+      fail: "В конфиге два блока location /static/ — Nginx так не запустится (duplicate location). Оставьте один."
+    - path: /etc/nginx/sites-available/shop
+      contains: 'add_header\s+Cache-Control'
+      fail: "Заголовок Cache-Control для статики нужно сохранить — перенесите add_header в оставшийся блок location /static/."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '^Cache-Control: public, max-age=86400'
+      fail: "Последняя команда — curl -I http://localhost/static/css/main.css — должна показать заголовок Cache-Control: public, max-age=86400."
+solution: |
+  sudo sed -i '5,7d' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl start nginx
+  curl -I http://localhost/static/css/main.css
+hints:
+  - "Почему Nginx не стартует: `systemctl status nginx` или `sudo nginx -t` — там файл и строка."
+  - "`duplicate location \"/static/\"` — блоков два. Удалите первый (без `add_header`): `sudo nano /etc/nginx/sites-available/shop` или `sudo sed -i '5,7d' …`, затем `sudo nginx -t` и `sudo systemctl start nginx`."
+explanation: |
+  Новый блок `location /static/` с `add_header` дописали, а старый не удалили: `[emerg] duplicate location "/static/" in /etc/nginx/sites-enabled/shop:14`. `restart` остановил Nginx и не смог запустить снова — сайт лёг. Сделай коллега `nginx -t` и `reload`, сайт работал бы на старом конфиге. После исправления — `start`: `reload` остановленному Nginx не поможет.

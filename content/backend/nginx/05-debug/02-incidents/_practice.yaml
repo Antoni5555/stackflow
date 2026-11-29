@@ -1,0 +1,35 @@
+- title: Мимо Nginx
+  text: |
+    Сайт отвечает 502. Одной серией команд проверьте код ответа через Nginx и напрямую у Gunicorn на портах 8000 и 8001 (только коды).
+  answer: |
+    Ответ:
+    ```bash
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/
+    curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/
+    curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8001/
+    ```
+    Результат:
+    ```
+    502
+    000
+    200
+    ```
+    `000` — `curl` не смог даже подключиться: на 8000 никого нет. На 8001 приложение отвечает. Значит, Django жив, а Nginx стучится не туда — сверяем `proxy_pass` и `--bind`.
+- title: 13 или 2
+  text: |
+    Запросите стили `/static/css/main.css` и несуществующий `/static/css/nope.css` (только коды), затем выведите из журнала ошибок все записи `open()` без хвоста с адресом клиента.
+  answer: |
+    Ответ:
+    ```bash
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/static/css/main.css
+    curl -s -o /dev/null -w "%{http_code}\n" http://localhost/static/css/nope.css
+    sudo grep "open()" /var/log/nginx/error.log | cut -d, -f1
+    ```
+    Результат:
+    ```
+    403
+    404
+    2026/11/29 20:01:01 [error] 1207#1207: *1 open() "/srv/shop/static/css/main.css" failed (13: Permission denied)
+    2026/11/29 20:01:01 [error] 1207#1207: *2 open() "/srv/shop/static/css/nope.css" failed (2: No such file or directory)
+    ```
+    Код ошибки системы в скобках сразу говорит, что чинить: `13` — права (`ls -l`, `chmod`), `2` — файла нет по этому пути (`alias`, `collectstatic`). `cut -d, -f1` оставляет всё до первой запятой.

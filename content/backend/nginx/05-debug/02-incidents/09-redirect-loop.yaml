@@ -1,0 +1,94 @@
+title: "Карусель редиректов"
+type: exercise
+difficulty: 2
+pitfall: "Два встречных return 301 — бесконечный редирект; цепочку показывает curl -IL --max-redirs."
+statement: |
+  Основной адрес магазина — `shop.example`, адрес с `www` должен перенаправлять на него. После правок коллеги браузер на обоих адресах пишет «Слишком много переадресаций».
+
+  Почините так, чтобы `www.shop.example` перенаправлял на `shop.example`, а `shop.example` открывал магазин. Последней командой покажите главную, пройдя по редиректам:
+  ```
+  curl -sL http://www.shop.example/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name www.shop.example;
+            return 301 http://shop.example$request_uri;
+        }
+
+        server {
+            listen 80;
+            server_name shop.example localhost;
+            return 301 http://www.shop.example$request_uri;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: 'return\s+301\s+http://shop\.example\$request_uri\s*;'
+      fail: "Редирект с www на shop.example нужно сохранить: return 301 http://shop.example$request_uri;"
+    - path: /etc/nginx/sites-available/shop
+      not_contains: 'return\s+301\s+http://www\.shop\.example'
+      fail: "Остался редирект на www.shop.example — вместе с обратным он и даёт карусель."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает. Проверьте конфиг: sudo nginx -t — и запустите: sudo systemctl start nginx."
+    - output_matches: '<h1>Магазин</h1>'
+      fail: "Последняя команда — curl -sL http://www.shop.example/ — должна дойти до страницы магазина."
+solution: |
+  sudo sed -i '/return 301 http:\/\/www.shop.example/d' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -sL http://www.shop.example/
+hints:
+  - "Цепочка: `curl -IL --max-redirs 3 http://shop.example/` — смотрите на строки `Location`."
+  - "Какой `server` перенаправляет на `www`? Его `return 301` нужно удалить: `sudo nano /etc/nginx/sites-available/shop`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  Блок `www.shop.example` отправлял на `shop.example`, а блок магазина — обратно на `www`: `curl` выходит с `(47) Maximum (50) redirects followed`. `return` на уровне `server` срабатывает раньше любого `location`, поэтому магазин вообще не доходил до `proxy_pass`. После исправления браузеру может понадобиться очистить кэш: 301 он запоминает надолго — на время отладки удобнее `302`.

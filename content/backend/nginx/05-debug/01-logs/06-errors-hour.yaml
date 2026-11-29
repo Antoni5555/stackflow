@@ -1,0 +1,76 @@
+title: "Ошибки за час"
+type: exercise
+difficulty: 2
+pitfall: "Код ответа ищут в его поле или с кавычкой и пробелами, а время — по началу метки [день/месяц/год:час:."
+statement: |
+  Покупатели жалуются, что «после трёх часов дня» сайт отдавал ошибки. Журнал Nginx — `/var/log/nginx/access.log`.
+
+  Посчитайте, сколько ответов с кодами 5xx (500–599) было 29 ноября с 15:00 до 15:59. Последняя команда должна вывести одно число.
+setup:
+  cwd: /home/shop
+  now: 2026-11-29 16:00
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                include proxy_params;
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/static/css/main.css: |
+      body {}
+    /var/log/nginx/access.log:
+      from: files/access.log
+      owner: root
+  links:
+    /etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop
+  services:
+    gunicorn:
+      active: true
+      enabled: true
+    nginx:
+      active: true
+      enabled: true
+check:
+  type: state
+  expect:
+    - output_matches: '^\s*17\s*$'
+      fail: "Ожидается одно число — количество ответов 5xx за 15-й час. Время в журнале — [29/Nov/2026:15:…, код — девятое поле (cut -d' ' -f9) или шаблон '\" 5[0-9][0-9] '."
+solution: |
+  grep '29/Nov/2026:15:' /var/log/nginx/access.log | cut -d' ' -f9 | grep -c '^5'
+hints:
+  - "Запросы за час: `grep '29/Nov/2026:15:' /var/log/nginx/access.log`."
+  - "Код — поле 9: `cut -d' ' -f9`. Коды на 5: `grep -c '^5'` — сразу посчитает."
+explanation: |
+  За 15-й час — 17 ответов 5xx: 14 раз 502 во время выкладки в 15:12, два 504 на выгрузке заказов и один 500 в поиске. Разбивку покажет `… | cut -d' ' -f7,9 | sort | uniq -c | sort -rn`. Шаблон `'29/Nov/2026:15:'` с двоеточием после часа не путает 15 часов с 15-й минутой или 15-м числом.

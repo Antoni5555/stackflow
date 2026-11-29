@@ -372,13 +372,13 @@ def check_state(task):
     for path in list((setup.get("files") or {})) + [p for p, _ in dir_items]:
         if not str(path).startswith("/"):
             problems.append(f"путь в setup не абсолютный: {path!r}")
-    file_keys = {"content", "size", "owner", "mode", "mtime"}
+    file_keys = {"content", "size", "owner", "mode", "mtime", "from"}
     for path, value in (setup.get("files") or {}).items():
         if isinstance(value, dict):
             if set(value) - file_keys:
                 problems.append(f"у файла {path} неизвестные ключи: {sorted(set(value) - file_keys)}")
-            if "content" in value and "size" in value:
-                problems.append(f"у файла {path} либо content, либо size")
+            if len({"content", "size", "from"} & set(value)) > 1:
+                problems.append(f"у файла {path} одно из content, size, from")
             if "size" in value and not re.fullmatch(r"\d+[KMG]?", str(value["size"])):
                 problems.append(f"размер файла {path} — число с K, M или G: {value['size']!r}")
             if "mode" in value and not (isinstance(value["mode"], str) and re.fullmatch(r"[0-7]{3}", value["mode"])):

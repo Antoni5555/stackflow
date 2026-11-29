@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" width="880" height="400" class="fig" role="img" aria-labelledby="t"><title id="t">Разбор аварии: кто ответил, что в журнале, что чинить</title>
+<style>
+.fig text{white-space:pre}
+.fig-t{font-family:Manrope,sans-serif;font-family:var(--font-main,Manrope,sans-serif);font-size:14px;fill:#0e0e0e;fill:var(--text,#0e0e0e)}
+.fig-c{font-family:'JetBrains Mono',monospace;font-family:var(--font-code,'JetBrains Mono',monospace);font-size:14px;fill:#0e0e0e;fill:var(--text,#0e0e0e)}
+.fig-cs{font-family:'JetBrains Mono',monospace;font-family:var(--font-code,'JetBrains Mono',monospace);font-size:12px;fill:#0e0e0e;fill:var(--text,#0e0e0e)}
+.fig-h{font-family:Manrope,sans-serif;font-family:var(--font-main,Manrope,sans-serif);font-size:12px;letter-spacing:.04em;text-transform:uppercase;fill:#6e6e6a;fill:var(--muted,#6e6e6a)}
+.fig-s{font-family:Manrope,sans-serif;font-family:var(--font-main,Manrope,sans-serif);font-size:12px;fill:#6e6e6a;fill:var(--muted,#6e6e6a)}
+.fig-box{fill:#ffffff;fill:var(--surface,#ffffff);stroke:#e0e0dc;stroke:var(--border,#e0e0dc);stroke-width:1.5}
+.fig-box2{fill:#ebebe8;fill:var(--surface-2,#ebebe8);stroke:#e0e0dc;stroke:var(--border,#e0e0dc);stroke-width:1.5}
+.fig-acc{fill:#dcf25c;fill:var(--accent,#dcf25c)}
+.fig-onacc{font-family:'JetBrains Mono',monospace;font-family:var(--font-code,'JetBrains Mono',monospace);font-size:13px;fill:#0e0e0e;fill:var(--on-accent,#0e0e0e)}
+.fig-ln{stroke:#6e6e6a;stroke:var(--muted,#6e6e6a);stroke-width:1.5;fill:none}
+.fig-lnd{stroke:#6e6e6a;stroke:var(--muted,#6e6e6a);stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+.fig-ah{fill:#6e6e6a;fill:var(--muted,#6e6e6a)}
+.fig-err{fill:#fdecea;fill:var(--error-bg,#fdecea);stroke:#d93025;stroke:var(--error,#d93025);stroke-width:1.5}
+.fig-errt{font-family:Manrope,sans-serif;font-family:var(--font-main,Manrope,sans-serif);font-size:13px;fill:#d93025;fill:var(--error,#d93025)}
+.fig-ok{fill:#e7f6ec;fill:var(--success-bg,#e7f6ec);stroke:#1f9d55;stroke:var(--success,#1f9d55);stroke-width:1.5}
+.fig-dash{fill:none;stroke:#6e6e6a;stroke:var(--muted,#6e6e6a);stroke-width:1.5;stroke-dasharray:5 4}
+.fig-term{fill:#0d0d0f;fill:var(--term-bg,#0d0d0f)}
+.fig-tt{font-family:'JetBrains Mono',monospace;font-family:var(--font-code,'JetBrains Mono',monospace);font-size:13px;fill:#e6e6e3;fill:var(--term-text,#e6e6e3)}
+.fig-tterr{font-family:'JetBrains Mono',monospace;font-family:var(--font-code,'JetBrains Mono',monospace);font-size:13px;fill:#f87171}
+.fig-m1{fill:#dbe4ff;fill:var(--match-1,#dbe4ff)}
+.fig-m2{fill:#ffe3e3;fill:var(--match-2,#ffe3e3)}
+.fig-m3{fill:#d3f9d8;fill:var(--match-3,#d3f9d8)}
+.fig-venn{fill-opacity:.75;stroke:#6e6e6a;stroke:var(--muted,#6e6e6a);stroke-width:1.5}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fig-ah"/></marker></defs>
+<rect x="20" y="20" width="840" height="44" rx="8" class="fig-acc"/>
+<text x="440.0" y="47.0" text-anchor="middle" class="fig-onacc">curl -I http://localhost/…  — код ответа и заголовок Server</text>
+<path d="M97 64V88" class="fig-ln" marker-end="url(#a)"/>
+<rect x="20" y="90" width="158" height="200" rx="12" class="fig-box2"/>
+<text x="32" y="116" text-anchor="start" class="fig-t">Нет ответа</text>
+<text x="32" y="146" text-anchor="start" class="fig-s">curl: (7) Failed</text>
+<text x="32" y="170" text-anchor="start" class="fig-s">to connect</text>
+<text x="32" y="218" text-anchor="start" class="fig-s">systemctl status nginx</text>
+<text x="32" y="242" text-anchor="start" class="fig-s">sudo nginx -t</text>
+<rect x="20" y="304" width="158" height="64" rx="12" class="fig-err"/>
+<text x="32" y="330" text-anchor="start" class="fig-errt">Nginx</text>
+<text x="32" y="352" text-anchor="start" class="fig-errt">не запущен</text>
+<path d="M267 64V88" class="fig-ln" marker-end="url(#a)"/>
+<rect x="190" y="90" width="158" height="200" rx="12" class="fig-box2"/>
+<text x="202" y="116" text-anchor="start" class="fig-t">502 / 504</text>
+<text x="202" y="146" text-anchor="start" class="fig-s">error.log:</text>
+<text x="202" y="170" text-anchor="start" class="fig-s">connect() failed (111)</text>
+<text x="202" y="194" text-anchor="start" class="fig-s">upstream timed out</text>
+<text x="202" y="218" text-anchor="start" class="fig-s">ss -tlnp, journalctl</text>
+<text x="202" y="242" text-anchor="start" class="fig-s">-u gunicorn</text>
+<rect x="190" y="304" width="158" height="64" rx="12" class="fig-err"/>
+<text x="202" y="330" text-anchor="start" class="fig-errt">Gunicorn: не тот</text>
+<text x="202" y="352" text-anchor="start" class="fig-errt">адрес, упал, долго</text>
+<path d="M437 64V88" class="fig-ln" marker-end="url(#a)"/>
+<rect x="360" y="90" width="158" height="200" rx="12" class="fig-box2"/>
+<text x="372" y="116" text-anchor="start" class="fig-t">403 / 404 / 413</text>
+<text x="372" y="146" text-anchor="start" class="fig-s">error.log:</text>
+<text x="372" y="170" text-anchor="start" class="fig-s">open() … failed (13)</text>
+<text x="372" y="194" text-anchor="start" class="fig-s">open() … failed (2)</text>
+<text x="372" y="218" text-anchor="start" class="fig-s">too large body</text>
+<rect x="360" y="304" width="158" height="64" rx="12" class="fig-err"/>
+<text x="372" y="330" text-anchor="start" class="fig-errt">права, путь</text>
+<text x="372" y="352" text-anchor="start" class="fig-errt">alias/root, лимит</text>
+<path d="M607 64V88" class="fig-ln" marker-end="url(#a)"/>
+<rect x="530" y="90" width="158" height="200" rx="12" class="fig-box2"/>
+<text x="542" y="116" text-anchor="start" class="fig-t">500</text>
+<text x="542" y="146" text-anchor="start" class="fig-s">error.log пуст</text>
+<text x="542" y="170" text-anchor="start" class="fig-s">journalctl -u gunicorn:</text>
+<text x="542" y="194" text-anchor="start" class="fig-s">трейсбек Django</text>
+<text x="542" y="218" text-anchor="start" class="fig-s">или WORKER TIMEOUT</text>
+<rect x="530" y="304" width="158" height="64" rx="12" class="fig-err"/>
+<text x="542" y="330" text-anchor="start" class="fig-errt">код Django</text>
+<text x="542" y="352" text-anchor="start" class="fig-errt">или --timeout</text>
+<path d="M777 64V88" class="fig-ln" marker-end="url(#a)"/>
+<rect x="700" y="90" width="158" height="200" rx="12" class="fig-box2"/>
+<text x="712" y="116" text-anchor="start" class="fig-t">curl: (47)</text>
+<text x="712" y="146" text-anchor="start" class="fig-s">curl -IL --max-redirs 5</text>
+<text x="712" y="170" text-anchor="start" class="fig-s">цепочка Location</text>
+<text x="712" y="194" text-anchor="start" class="fig-s">по кругу</text>
+<rect x="700" y="304" width="158" height="64" rx="12" class="fig-err"/>
+<text x="712" y="330" text-anchor="start" class="fig-errt">редиректы</text>
+<text x="712" y="352" text-anchor="start" class="fig-errt">друг на друга</text>
+<text x="20" y="392" text-anchor="start" class="fig-s">Сначала код и кто ответил, потом журнал того, кто ответил, и только потом — правка конфига.</text>
+</svg>
