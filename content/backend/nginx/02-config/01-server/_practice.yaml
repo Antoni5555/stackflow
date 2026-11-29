@@ -1,0 +1,30 @@
+- title: Все имена сервера
+  text: |
+    Выведите `server_name` всех включённых сайтов — с именами файлов, где они записаны.
+  answer: |
+    Ответ:
+    ```bash
+    grep server_name /etc/nginx/sites-enabled/*
+    ```
+    Результат:
+    ```
+    /etc/nginx/sites-enabled/default:    server_name _;
+    /etc/nginx/sites-enabled/promo:    server_name promo.example;
+    /etc/nginx/sites-enabled/shop:    server_name shop.example localhost;
+    ```
+    Шаблон `*` раскрывает оболочка, и `grep` открывает каждую ссылку как файл. А `grep -r` по папке ссылки пропускает и ничего не найдёт — для них нужен `-R`.
+- title: Чей это 404
+  text: |
+    Запросите у промо-сайта несуществующую страницу `/nope.html` (только код ответа) и найдите в журнале ошибок, где Nginx искал файл.
+  answer: |
+    Ответ:
+    ```bash
+    curl -s -o /dev/null -w '%{http_code}\n' -H "Host: promo.example" http://127.0.0.1/nope.html
+    sudo grep "open()" /var/log/nginx/error.log | tail -n 1
+    ```
+    Результат (строка журнала сокращена):
+    ```
+    404
+    2026/11/29 15:59:09 [error] 1207#1207: *1 open() "/var/www/promo/nope.html" failed (2: No such file or directory), client: 127.0.0.1, server: promo.example, ...
+    ```
+    `server: promo.example` в журнале — какой блок `server` обработал запрос. Так проверяют, что запрос попал в нужный сайт.

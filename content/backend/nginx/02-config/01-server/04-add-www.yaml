@@ -1,0 +1,80 @@
+title: "Добавить www"
+type: exercise
+difficulty: 2
+pitfall: "Каждое имя сайта — в server_name через пробел; правка применяется только после reload."
+statement: |
+  Покупатели жалуются: на `www.shop.example` открывается «Welcome to nginx!», а на `shop.example` — магазин. Сделайте так, чтобы магазин открывался по обоим именам. Сайт `default` не трогайте.
+
+  Последней командой проверьте запрос с нужным именем:
+  ```
+  curl -s -H "Host: www.shop.example" http://127.0.0.1/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+  links: {/etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop}
+  services:
+    nginx: {active: true, enabled: true}
+    gunicorn: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*server_name\s+[^;]*\bwww\.shop\.example\b[^;]*;'
+      fail: "В server_name магазина нет www.shop.example — имена перечисляют через пробел в одной директиве."
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*server_name\s+([^;]*\s)?shop\.example[\s;]'
+      fail: "Имя shop.example пропало из server_name — оно тоже нужно."
+    - path: /etc/nginx/sites-enabled/default
+      exists: true
+      fail: "Сайт default выключать не нужно — исправьте server_name магазина."
+    - output_matches: '<h1>Магазин</h1>'
+      fail: "По www.shop.example всё ещё отвечает не магазин. Файл исправлен? Тогда Nginx его ещё не перечитал: sudo systemctl reload nginx. Последняя команда — curl с Host: www.shop.example."
+solution: |
+  sudo sed -i 's/server_name shop.example;/server_name shop.example www.shop.example;/' /etc/nginx/sites-available/shop
+  sudo systemctl reload nginx
+  curl -s -H "Host: www.shop.example" http://127.0.0.1/
+hints:
+  - "По каким именам Nginx узнаёт магазин? Посмотрите `server_name` в `/etc/nginx/sites-available/shop`."
+  - "`server_name shop.example www.shop.example;` (через `sudo nano` или `sudo sed -i`), затем `sudo systemctl reload nginx`."
+explanation: |
+  Nginx сравнивает `Host` с именами в `server_name` буквально, и `www.shop.example` — другое имя. Без совпадения запрос получал сервер по умолчанию, сайт `default`. Теперь оба имени ведут в один блок. На практике `www` чаще не обслуживают, а редиректят на основное имя — это тема «Редиректы и заголовки».

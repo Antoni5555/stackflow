@@ -1,0 +1,20 @@
+title: "Без сервера по умолчанию"
+type: quiz
+kind: single
+difficulty: 3
+pitfall: "Без default_server запрос с чужим именем получает первый блок порта — сайт, который случайно оказался первым."
+statement: |
+  Чтобы убрать «Welcome to nginx!», администратор удалил ссылку `sites-enabled/default`. Остались два сайта, у обоих просто `listen 80;`:
+  ```
+  /etc/nginx/sites-enabled/promo   server_name promo.example;
+  /etc/nginx/sites-enabled/shop    server_name shop.example;
+  ```
+  `nginx.conf` подключает их строкой `include /etc/nginx/sites-enabled/*;`. Сканер открывает `http://10.0.0.5/` — по IP. Что он получит?
+options:
+  - "Ошибку: без `default_server` Nginx не примет запрос"
+  - "Магазин — главный сайт сервера"
+  - "Промо-сайт: без `default_server` запрос получает первый блок порта, а `include` с `*` подключает файлы по алфавиту"
+  - "Пустой ответ 444"
+answer: [2]
+explanation: |
+  Имени `10.0.0.5` нет ни в одном `server_name`. Когда `default_server` не указан, сервером по умолчанию становится первый блок с этим портом. Шаблон в `include` раскрывается по алфавиту, поэтому первым оказался `promo`. Добавите завтра сайт `api` — и запросы по IP начнут получать его. Надёжнее явная заглушка: `listen 80 default_server; server_name _; return 444;`.

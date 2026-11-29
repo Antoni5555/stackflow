@@ -1,0 +1,15 @@
+title: "Новые стили не видны"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "Nginx отдаёт статику из STATIC_ROOT — без collectstatic при деплое там остаются старые файлы."
+statement: |
+  В `settings.py` магазина `STATIC_ROOT = '/srv/shop/static'`, в Nginx — `alias /srv/shop/static/;`. Разработчик поправил `catalog/static/catalog/catalog.css`, сделал на сервере `git pull` и перезапустил Gunicorn. На сайте старые стили, а `curl` на файл отвечает 200. Что пропущено?
+options:
+  - "`sudo systemctl reload nginx` — Nginx кэширует файлы до перезагрузки"
+  - "`python manage.py collectstatic --noinput`: Nginx читает собранную папку `STATIC_ROOT`, а новый CSS остался в приложении"
+  - "`python manage.py migrate`"
+  - "Нужно переименовать файл: Nginx не отдаёт изменённые файлы"
+answer: [1]
+explanation: |
+  `git pull` обновил исходники в `catalog/static/`, а Nginx читает `/srv/shop/static/` — копию, которую собирает `collectstatic`. Там лежит прошлая версия, отсюда 200 со старым содержимым. Nginx читает файл с диска при каждом запросе, `reload` для новых файлов не нужен. Ещё возможен кэш браузера — его решают версии в именах файлов (тема «Сжатие и кэш в браузере»).

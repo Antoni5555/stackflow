@@ -1,0 +1,81 @@
+title: "Фото товаров не видны"
+type: exercise
+difficulty: 2
+pitfall: "Медиа тоже раздаёт Nginx: без location /media/ запрос уходит в Django, а он с DEBUG=False файлы не отдаёт."
+statement: |
+  Менеджер загрузил фото товара, Django сохранил его в `MEDIA_ROOT` — `/srv/shop/media/products/42.jpg`. Но на `http://localhost/media/products/42.jpg` приходит 404. Настройте Nginx, чтобы файлы из `/srv/shop/media/` отдавались по адресам `/media/…`. Остальной сайт должен работать как раньше.
+
+  Последней командой покажите заголовки ответа на фото:
+  ```
+  curl -I http://localhost/media/products/42.jpg
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /srv/shop/media/products/42.jpg: |
+      JPEG
+  links: {/etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop}
+  services:
+    nginx: {active: true, enabled: true}
+    gunicorn: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*location\s+/media/?\s*\{'
+      fail: "Для адресов /media/ нужен свой location — сейчас они уходят в location / и дальше в Django."
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*proxy_pass\s+http://127\.0\.0\.1:8000\s*;'
+      fail: "Сайт должен по-прежнему передавать запросы в Gunicorn: верните proxy_pass http://127.0.0.1:8000; в location /."
+    - output_matches: '^HTTP/1\.1 200 OK'
+      fail: "Фото всё ещё не отдаётся. Проверьте путь в alias (sudo tail /var/log/nginx/error.log) и сделайте sudo systemctl reload nginx. Последняя команда — curl -I на /media/products/42.jpg."
+    - output_matches: '^Server: nginx'
+      fail: "Ответ пришёл не от Nginx."
+solution: |
+  sudo sed -i 's|    location / {|    location /media/ {\n        alias /srv/shop/media/;\n    }\n\n    location / {|' /etc/nginx/sites-available/shop
+  sudo systemctl reload nginx
+  curl -I http://localhost/media/products/42.jpg
+hints:
+  - "Кто ответил 404 — Nginx или Django? Посмотрите `Content-Type` в `curl -I`: у Django там `charset=utf-8`. Какой `location` поймал `/media/…`?"
+  - "Добавьте в `server` блок `location /media/ { alias /srv/shop/media/; }` (через `sudo nano`), затем `sudo systemctl reload nginx`."
+explanation: |
+  Без своего `location` адрес `/media/…` подходил только под `location /` и уходил в Gunicorn. Django с `DEBUG=False` медиа не раздаёт — отсюда 404 с `charset=utf-8`. Теперь Nginx выбирает более длинный подходящий префикс `/media/` и читает файл с диска сам. Медиа — данные пользователей: папку не кладут в код или статику и включают в бэкап.

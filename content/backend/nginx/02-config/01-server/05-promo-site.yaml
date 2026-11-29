@@ -1,0 +1,86 @@
+title: "Второй сайт"
+type: exercise
+difficulty: 2
+pitfall: "Без server_name новый сайт не получит свои запросы: имени нет — Nginx отдаёт их серверу по умолчанию."
+statement: |
+  Рядом с магазином нужно запустить промо-лендинг `promo.example`. Его файлы уже лежат в `/var/www/promo/`. Создайте для него сайт Nginx `/etc/nginx/sites-available/promo`: порт 80, файлы из `/var/www/promo`. Включите сайт и примените настройки без остановки Nginx.
+
+  Последней командой проверьте:
+  ```
+  curl -s -H "Host: promo.example" http://127.0.0.1/
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /var/www/promo/index.html: |
+      <h1>Промо</h1>
+  links: {/etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop}
+  services:
+    nginx: {active: true, enabled: true}
+    gunicorn: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/promo
+      contains: '^\s*server_name\s+[^;]*\bpromo\.example\b[^;]*;'
+      fail: "В конфиге промо нет server_name promo.example — по какому имени Nginx узнает этот сайт?"
+    - path: /etc/nginx/sites-available/promo
+      contains: '^\s*root\s+/var/www/promo/?\s*;'
+      fail: "Корень сайта — root /var/www/promo;"
+    - path: /etc/nginx/sites-enabled/promo
+      link_to: /etc/nginx/sites-available/promo
+      fail: "Сайт не включён: нужна ссылка sites-enabled/promo на /etc/nginx/sites-available/promo."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает — проверьте конфиг (скобки) и запустите его."
+    - output_matches: '<h1>Промо</h1>'
+      fail: "По promo.example отвечает не промо-сайт. Проверьте server_name и сделайте sudo systemctl reload nginx; последняя команда — curl с Host: promo.example."
+solution: |
+  echo -e 'server {\n    listen 80;\n    server_name promo.example;\n    root /var/www/promo;\n}' | sudo tee /etc/nginx/sites-available/promo
+  sudo ln -s /etc/nginx/sites-available/promo /etc/nginx/sites-enabled/
+  sudo systemctl reload nginx
+  curl -s -H "Host: promo.example" http://127.0.0.1/
+hints:
+  - "Минимальный сайт — блок `server` с тремя директивами: порт, имя, корень файлов. Создать файл в `/etc` можно через `sudo nano`."
+  - "`server { listen 80; server_name promo.example; root /var/www/promo; }`, затем `sudo ln -s /etc/nginx/sites-available/promo /etc/nginx/sites-enabled/` и `sudo systemctl reload nginx`."
+explanation: |
+  Для статического сайта Gunicorn не нужен: `root` говорит Nginx, где лежат файлы, а `index.html` он отдаёт на `/` сам (`index` по умолчанию). Без `server_name promo.example` блок существовал бы, но запросы с этим именем ушли бы в сервер по умолчанию — «Welcome to nginx!».

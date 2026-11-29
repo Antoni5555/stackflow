@@ -4820,6 +4820,57 @@ def nginx_configs_fig():
     f.save(out(NG1 / "03-configs" / "img" / "nginx-configs.svg"))
 
 
+NG2 = ROOT / "nginx" / "02-config"
+
+
+def server_select_fig():
+    f = Figure(880, 330, "Как Nginx выбирает server: сначала порт, потом имя, иначе сервер по умолчанию")
+    f.box(20, 120, 170, 60, "www.shop.example|порт 80", "acc", "onacc", rx=8)
+    f.arrow("M190 150H226")
+    f.box(230, 20, 200, 260, "", "box2")
+    f.text(246, 46, "1. listen 80", "t")
+    for i, name in enumerate(["shop", "promo", "default"]):
+        f.box(246, 64 + i * 42, 168, 32, name, "box", "cs", rx=6)
+    f.text(246, 210, "блоки с этим портом", "s")
+    f.arrow("M430 150H466")
+    f.box(470, 20, 200, 260, "", "box2")
+    f.text(486, 46, "2. server_name", "t")
+    f.text(486, 78, "точное имя", "s")
+    f.text(486, 102, "маска *.shop.example", "s")
+    f.text(486, 126, "маска shop.*", "s")
+    f.text(486, 150, "регулярное ~^…", "s")
+    f.box(486, 180, 168, 32, "совпадений нет", "err", "errt", rx=6)
+    f.arrow("M670 196H706")
+    f.box(710, 120, 150, 120, "", "ok")
+    f.text(726, 146, "сервер", "t")
+    f.text(726, 168, "по умолчанию", "t")
+    f.text(726, 196, "default_server", "cs")
+    f.text(726, 220, "или первый блок", "s")
+    f.text(20, 310, "Итог: www.shop.example получил сайт default — «Welcome to nginx!». Нужное имя — в server_name.", "s")
+    f.save(out(NG2 / "01-server" / "img" / "server-select.svg"))
+
+
+def root_alias_fig():
+    f = Figure(880, 340, "root дописывает адрес целиком, alias заменяет совпавшее начало")
+    f.box(20, 20, 840, 44, "запрос: /static/css/main.css      location /static/ { … }", "acc", "onacc", rx=8)
+    f.box(20, 84, 410, 120, "", "ok")
+    f.text(36, 110, "root /srv/shop;", "cs")
+    f.text(36, 140, "папка + весь адрес:", "s")
+    f.text(36, 168, "/srv/shop/static/css/main.css", "cs")
+    f.box(450, 84, 410, 120, "", "ok")
+    f.text(466, 110, "alias /srv/shop/static/;", "cs")
+    f.text(466, 140, "/static/ заменён папкой:", "s")
+    f.text(466, 168, "/srv/shop/static/css/main.css", "cs")
+    f.box(20, 224, 410, 84, "", "err")
+    f.text(36, 250, "root /srv/shop/static/;", "cs")
+    f.text(36, 278, "/srv/shop/static/static/css/main.css", "errt")
+    f.box(450, 224, 410, 84, "", "err")
+    f.text(466, 250, "alias /srv/shop/static;  (без слеша)", "cs")
+    f.text(466, 278, "/srv/shop/staticcss/main.css", "errt")
+    f.text(20, 332, "Путь, который Nginx пытался открыть, — в error.log: open() \"…\" failed.", "s")
+    f.save(out(NG2 / "04-static" / "img" / "root-alias.svg"))
+
+
 if __name__ == "__main__":
     for build in (traceback_anatomy, names_to_values, string_indices, delivery_elif, while_loop,
                   sets_venn, nested_order, copy_modes, comprehension_anatomy,
@@ -4885,6 +4936,7 @@ if __name__ == "__main__":
                   publish_fig, compose_fig, healthcheck_fig,
                   volumes_env_fig, dev_compose_fig, stack_fig,
                   maintenance_fig,
-                  request_path_fig, nginx_gunicorn_fig, nginx_configs_fig):
+                  request_path_fig, nginx_gunicorn_fig, nginx_configs_fig,
+                  server_select_fig, root_alias_fig):
         build()
     print("ok")

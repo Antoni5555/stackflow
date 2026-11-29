@@ -1,0 +1,76 @@
+title: "Сайт без оформления"
+type: exercise
+difficulty: 2
+pitfall: "Слеш в конце у location и alias ставят одинаково — иначе путь склеивается в /srv/shop/staticcss/…"
+statement: |
+  После деплоя магазин открывается без оформления: на `http://localhost/static/css/main.css` Nginx отвечает 404, хотя файл `/srv/shop/static/css/main.css` на месте. Найдите причину по журналу Nginx и исправьте конфиг сайта.
+
+  Последней командой покажите заголовки ответа на стили:
+  ```
+  curl -I http://localhost/static/css/main.css
+  ```
+setup:
+  cwd: /home/shop
+  files:
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static;
+            }
+
+            location / {
+                proxy_pass http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+  links: {/etc/nginx/sites-enabled/shop: /etc/nginx/sites-available/shop}
+  services:
+    nginx: {active: true, enabled: true}
+    gunicorn: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*(alias\s+/srv/shop/static/|root\s+/srv/shop/?)\s*;'
+      fail: "Путь к статике в конфиге всё ещё неверный. Где Nginx искал файл, видно в sudo tail /var/log/nginx/error.log: open() \"…\" failed."
+    - output_matches: '^HTTP/1\.1 200 OK'
+      fail: "Стили всё ещё не отдаются. Конфиг исправлен? Тогда Nginx его не перечитал: sudo systemctl reload nginx. Последняя команда — curl -I на /static/css/main.css."
+solution: |
+  curl -I http://localhost/static/css/main.css
+  sudo tail -n 1 /var/log/nginx/error.log
+  sudo sed -i 's|alias /srv/shop/static;|alias /srv/shop/static/;|' /etc/nginx/sites-available/shop
+  sudo systemctl reload nginx
+  curl -I http://localhost/static/css/main.css
+hints:
+  - "Сделайте запрос и посмотрите `sudo tail -n 1 /var/log/nginx/error.log` — какой путь Nginx пытался открыть?"
+  - "В пути `staticcss` — у `alias` нет слеша в конце: `alias /srv/shop/static/;`, затем `sudo systemctl reload nginx`."
+explanation: |
+  `alias` заменяет совпавшее начало адреса `/static/` на папку и дописывает остаток `css/main.css`. Без слеша у папки получилось `/srv/shop/static` + `css/main.css` = `/srv/shop/staticcss/main.css` — так и записано в `error.log`. Слеш у `location` и `alias` должен совпадать. Подошло бы и `root /srv/shop;`.

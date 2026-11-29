@@ -1,0 +1,26 @@
+- title: Кто ответил 404
+  text: |
+    Запросите несуществующее фото `/media/x.jpg` и по заголовку `Content-Type` определите, кто ответил: Nginx или Django. В конфиге магазина нет `location /media/`.
+  answer: |
+    Ответ:
+    ```bash
+    curl -sI http://localhost/media/x.jpg | grep Content-Type
+    ```
+    Результат:
+    ```
+    Content-Type: text/html; charset=utf-8
+    ```
+    `charset=utf-8` — страница Django: без своего `location` запрос ушёл в `location /` и дальше в Gunicorn. 404 самого Nginx — `Content-Type: text/html` без кодировки.
+- title: Папка медиа для www-data
+  text: |
+    Проверьте, что Nginx (`www-data`) сможет читать фото из `/srv/shop/media`: посмотрите права самой папки.
+  answer: |
+    Ответ:
+    ```bash
+    ls -ld /srv/shop/media
+    ```
+    Результат:
+    ```
+    drwxr-xr-x 3 shop shop 4096 Nov 29 15:59 /srv/shop/media
+    ```
+    `r-x` в третьей тройке — «остальные», в том числе `www-data`, могут войти в папку и читать список. Такие же права нужны на всех папках пути, а у файлов — хотя бы `r--`, иначе 403.

@@ -1,0 +1,23 @@
+title: "Сайт с www"
+type: quiz
+kind: single
+difficulty: 1
+pitfall: "server_name — точные имена: shop.example не включает www.shop.example."
+statement: |
+  Включены сайты `default` (из пакета, `listen 80 default_server`) и `shop`:
+  ```nginx
+  server {
+      listen 80;
+      server_name shop.example;
+      location / { proxy_pass http://127.0.0.1:8000; }
+  }
+  ```
+  DNS для `shop.example` и `www.shop.example` указывает на этот сервер. Что увидит покупатель на `http://www.shop.example/`?
+options:
+  - "Магазин: `www` — тот же сайт"
+  - "Страницу «Welcome to nginx!»: имени `www.shop.example` нет в `server_name`, запрос получил сервер по умолчанию"
+  - "502 Bad Gateway"
+  - "Ошибку DNS"
+answer: [1]
+explanation: |
+  Для Nginx `www.shop.example` — отдельное имя. Совпадений нет, и запрос уходит в `default_server` — сайт `default`. Исправление — `server_name shop.example www.shop.example;` или отдельный `server` для `www` с редиректом на основное имя.

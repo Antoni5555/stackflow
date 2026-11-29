@@ -1,0 +1,21 @@
+title: "Куда смотрит root"
+type: quiz
+kind: single
+difficulty: 2
+pitfall: "root дописывает к папке весь адрес вместе с префиксом location — полный путь к папке в root даёт /static/static/."
+statement: |
+  Статика собрана в `/srv/shop/static/`. В конфиге:
+  ```nginx
+  location /static/ {
+      root /srv/shop/static/;
+  }
+  ```
+  По какому пути Nginx будет искать файл для запроса `/static/css/main.css`?
+options:
+  - "`/srv/shop/static/css/main.css`"
+  - "`/srv/shop/static/static/css/main.css`"
+  - "`/srv/shop/css/main.css`"
+  - "`/static/css/main.css`"
+answer: [1]
+explanation: |
+  `root` не отрезает префикс `location`: путь — это папка плюс весь адрес, `/srv/shop/static/` + `/static/css/main.css`. Лишний слеш Nginx склеивает. Исправить можно двумя способами: `root /srv/shop;` (родительская папка) или `alias /srv/shop/static/;` (alias заменяет `/static/` на папку).
