@@ -207,7 +207,22 @@ function tokenize(text) {
 
 // --- разбор ---
 
-const newLevel = (type, extra = {}) => ({ type, set: {}, headers: null, proxyHeaders: null, errorPages: null, access: null, errorLog: null, index: null, rules: null, ...extra });
+const newLevel = (type, extra = {}) => ({ type, set: {}, headers: null, proxyHeaders: null, errorPages: null, access: null, errorLog: null, index: null, rules: null, limits: null, ...extra });
+
+/** Адрес allow/deny: all, IPv4/IPv6 с маской, unix: → {all} | {net, bits, v6} | null. */
+export function parseRuleAddress(text) {
+  if (text === 'all') return { all: true };
+  if (text === 'unix:') return { unix: true };
+  const [addr, bitsText, extra] = text.split('/');
+  if (extra !== undefined) return null;
+  const v6 = addr.includes(':');
+  const max = v6 ? 128 : 32;
+  if (bitsText !== undefined && (!/^\d+$/.test(bitsText) || Number(bitsText) > max)) return null;
+  if (!v6 && !/^\d{1,3}(\.\d{1,3}){3}$/.test(addr)) return null;
+  if (!v6 && addr.split('.').some((part) => Number(part) > 255)) return null;
+  if (v6 && !/^[0-9a-f:]+$/i.test(addr)) return null;
+  return { net: addr, bits: bitsText === undefined ? max : Number(bitsText), v6 };
+}
 
 /** Формат журнала combined — есть всегда (у nginx — встроенный). */
 export const COMBINED = '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
@@ -226,6 +241,7 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
   const state = {
     stack: [main], http: null, events: false, upstreams: [], implicit: [], locations: [], variables: [], servers: [],
     formats: { combined: { text: COMBINED, escape: 'default' } }, logFiles: ['/var/log/nginx/error.log'],
+    zones: {},   // limit_req_zone: {имя: {key, rate (запросов в секунду), defined}}
   };
   const fail = (text, where) => {
     throw new ConfError(text, where);
@@ -529,8 +545,80 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
       level.set.alias = args;
       remember(args, where);
     },
-    allow: (args, level) => (level.rules ??= []).push(['allow', args[0]]),
-    deny: (args, level) => (level.rules ??= []).push(['deny', args[0]]),
+    allow: (args, level, where) => {
+      if (!parseRuleAddress(args[0])) fail(`invalid parameter "${args[0]}"`, where);
+      (level.rules ??= []).push(['allow', args[0]]);
+    },
+    deny: (args, level, where) => {
+      if (!parseRuleAddress(args[0])) fail(`invalid parameter "${args[0]}"`, where);
+      (level.rules ??= []).push(['deny', args[0]]);
+    },
+    // limit_req_zone ключ zone=имя:размер rate=Nr/s|r/m
+    limit_req_zone: (args, level, where) => {
+      const [key, ...rest] = args;
+      let name = null;
+      let rate = null;
+      for (const arg of rest) {
+        if (arg.startsWith('zone=')) {
+          const match = /^zone=([^:]+):(\d+[kKmM]?)$/.exec(arg);
+          if (!match) fail(`invalid zone size "${arg}"`, where);
+          name = match[1];
+        } else if (arg.startsWith('rate=')) {
+          const match = /^rate=(\d+)r\/([sm])$/.exec(arg);
+          if (!match || !Number(match[1])) fail(`invalid rate "${arg}"`, where);
+          rate = Number(match[1]) * (match[2] === 's' ? 1 : 1 / 60);
+        } else if (arg !== 'sync') fail(`invalid parameter "${arg}"`, where);
+      }
+      if (!name) fail('"limit_req_zone" must have "zone" parameter', where);
+      if (rate === null) rate = 1;
+      const old = state.zones[name];
+      if (old && old.key !== key) fail(`limit_req_zone "${name}" is already bound to key "${old.key}"`, where);
+      if (old?.defined) fail(`duplicate zone "${name}"`, where);
+      state.zones[name] = { key, rate, defined: true };
+      remember([key], where);
+    },
+    limit_req: (args, level, where) => {
+      let zone = null;
+      let burst = 0;
+      let delay = 0;
+      let nodelay = false;
+      for (const arg of args) {
+        if (arg.startsWith('zone=')) zone = arg.slice(5);
+        else if (arg.startsWith('burst=')) {
+          if (!/^\d+$/.test(arg.slice(6))) fail(`invalid burst value "${arg}"`, where);
+          burst = Number(arg.slice(6));
+        } else if (arg.startsWith('delay=')) {
+          if (!/^\d+$/.test(arg.slice(6))) fail(`invalid delay value "${arg}"`, where);
+          delay = Number(arg.slice(6));
+        } else if (arg === 'nodelay') nodelay = true;
+        else fail(`invalid parameter "${arg}"`, where);
+      }
+      if (!zone) fail('"limit_req" must have "zone" parameter', where);
+      state.zones[zone] ??= { used: where };
+      (level.limits ??= []).push({ zone, burst, delay, nodelay });
+    },
+    limit_req_status: (args, level, where) => {
+      const code = Number(args[0]);
+      if (!/^\d+$/.test(args[0]) || code < 400 || code > 599) fail('value must be between 400 and 599', where);
+      level.set.limit_req_status = [args[0]];
+    },
+    expires: (args, level, where) => {
+      const value = args.at(-1);
+      if (args.length === 2 && args[0] !== 'modified') fail(`invalid value "${args[0]}"`, where);
+      if (!['off', 'epoch', 'max'].includes(value) && !/^-?((\d+(ms|[smhdwMy])?)+)$/.test(value.replace(/^@/, ''))) {
+        fail('"expires" directive invalid value', where);
+      }
+      if (/^-?\d/.test(value) && parseTime(value.replace(/^-/, '')) === null) fail('"expires" directive invalid value', where);
+      level.set.expires = args;
+    },
+    gzip_comp_level: (args, level, where) => {
+      if (!/^\d+$/.test(args[0]) || Number(args[0]) < 1 || Number(args[0]) > 9) fail('value must be between 1 and 9', where);
+      level.set.gzip_comp_level = args;
+    },
+    gzip_min_length: (args, level, where) => {
+      if (parseSize(args[0]) === null) fail('"gzip_min_length" directive invalid value', where);
+      level.set.gzip_min_length = args;
+    },
   };
 
   function closeBlock(level) {
@@ -539,9 +627,15 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
 
   include(conf, null);
   afterParse();
-  return { model: buildModel(), files, warnings };
+  return { model: buildModel(), files, warnings, lateError: zonesError() };
 
   // --- после разбора: как ngx_http_block — upstream, location, переменные, адреса ---
+
+  /** Зоны без limit_req_zone: nginx узнаёт об этом при создании разделяемой памяти — после разбора. */
+  function zonesError() {
+    const missing = Object.entries(state.zones).find(([, zone]) => !zone.defined);
+    return missing ? new ConfError(`zero size shared memory zone "${missing[0]}"`) : null;
+  }
 
   function afterParse() {
     const named = new Set(state.upstreams.map((upstream) => upstream.name));
@@ -606,6 +700,14 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
       errorLog: level.errorLog ?? parent?.errorLog ?? '/var/log/nginx/error.log',
       autoindex: own.autoindex ? own.autoindex[0] === 'on' : parent?.autoindex ?? false,
       rules: level.rules ?? parent?.rules ?? [],
+      limits: level.limits ?? parent?.limits ?? [],
+      limitStatus: own.limit_req_status ? Number(own.limit_req_status[0]) : parent?.limitStatus ?? 503,
+      expires: own.expires ?? parent?.expires ?? null,
+      gzip: own.gzip ? own.gzip[0] === 'on' : parent?.gzip ?? false,
+      gzipTypes: own.gzip_types ?? parent?.gzipTypes ?? ['text/html'],
+      gzipMin: own.gzip_min_length ? parseSize(own.gzip_min_length[0]) : parent?.gzipMin ?? 20,
+      gzipVary: own.gzip_vary ? own.gzip_vary[0] === 'on' : parent?.gzipVary ?? false,
+      gzipLevel: own.gzip_comp_level ? Number(own.gzip_comp_level[0]) : parent?.gzipLevel ?? 1,
       tokens: own.server_tokens ? own.server_tokens[0] !== 'off' : parent?.tokens ?? true,
       tryFiles: own.try_files ?? null,
       ret: own.return ?? null,
@@ -626,6 +728,7 @@ export function parseConfig({ read, list, resolve, conf = '/etc/nginx/nginx.conf
     return {
       v: 1,
       formats: state.formats,
+      zones: Object.fromEntries(Object.entries(state.zones).map(([name, zone]) => [name, { key: zone.key, rate: zone.rate }])),
       logFiles: [...new Set(state.logFiles)],
       types: httpConf.types ?? {},
       upstreams: Object.fromEntries(state.upstreams.map((upstream) => [upstream.name, upstream.servers])),

@@ -13,6 +13,7 @@ import { crontab } from './cron.js';
 import { sed } from './sed.js';
 import { bracket, testCommand } from './test.js';
 import { journalctl, kill, pgrep, pkill, ps, systemctl, top } from './system.js';
+import { ufw } from './ufw.js';
 
 // --- общие помощники ---
 
@@ -626,12 +627,30 @@ const grep = {
   -c   только число найденных строк
   -v   строки БЕЗ шаблона
   -r   искать во всех файлах папки
+  -o   только найденные куски, каждый с новой строки (grep -o '" [0-9]\{3\} ' access.log)
   -A N, -B N, -C N   ещё N строк после, до, вокруг найденной (grep -A3 location конфиг)
 Шаблон — регулярное выражение: grep "ERROR" app.log`,
   run(ctx) {
-    const parsed = options('grep', ctx.args, { flags: 'invcrRlE', values: 'ABC' });
+    // -e ШАБЛОН (можно несколько): строка подходит, если есть любой из них
+    const patterns = [];
+    const rest = [];
+    for (let i = 0; i < ctx.args.length; i += 1) {
+      const arg = ctx.args[i];
+      if (arg === '-e') patterns.push(ctx.args[(i += 1)] ?? '');
+      else if (/^-[a-zA-Z]*e./.test(arg) && !arg.startsWith('--')) {
+        const at = arg.indexOf('e');
+        if (at > 1) rest.push(arg.slice(0, at));
+        patterns.push(arg.slice(at + 1));
+      } else if (/^-[a-zA-Z]*e$/.test(arg)) {
+        if (arg.length > 2) rest.push(arg.slice(0, -1));
+        patterns.push(ctx.args[(i += 1)] ?? '');
+      } else rest.push(arg);
+    }
+    const parsed = options('grep', patterns.length ? rest : ctx.args, { flags: 'invcrRlEo', values: 'ABC' });
     if (parsed.error) return parsed.error;
     const { opts } = parsed;
+    // несколько -e — одно выражение «первый\|второй» (ниже \| и \( превращаются в | и ( )
+    if (patterns.length) parsed.operands.unshift(patterns.map((item) => `\\(${item}\\)`).join('\\|'));
     for (const key of ['A', 'B', 'C']) {
       if (opts[key] !== undefined && !/^\d+$/.test(opts[key])) return fail(`grep: ${opts[key]}: invalid context length argument\n`, 2);
     }
@@ -692,7 +711,17 @@ const grep = {
       if (matched.length) found = true;
       if (opts.c) out += `${prefix ? `${name}:` : ''}${matched.length}\n`;
       else if (opts.l) out += matched.length ? `${name}\n` : '';
-      else if (after || before) {
+      else if (opts.o) {
+        // -o: каждое совпадение отдельной строкой; с -v ничего не печатает
+        if (!opts.v) {
+          const global = new RegExp(regex.source, `${regex.flags}g`);
+          for (const [line, n] of matched) {
+            for (const match of line.matchAll(global)) {
+              if (match[0]) out += `${prefix ? `${name}:` : ''}${opts.n ? `${n}:` : ''}${match[0]}\n`;
+            }
+          }
+        }
+      } else if (after || before) {
         // как GNU grep: найденные — «:», строки вокруг — «-», разрывы между группами — «--»
         const hits = new Set(matched.map(([, n]) => n));
         const shown = new Set();
@@ -1134,6 +1163,37 @@ const chgrp = {
     const [group, ...paths] = parsed.operands;
     if (!group || !paths.length) return fail("chgrp: missing operand\nTry 'chgrp --help' for more information.\n");
     return changeOwner(ctx, 'chgrp', null, group, paths, parsed.opts.R);
+  },
+};
+
+const seq = {
+  help: `seq — числа по порядку: seq 5 (1…5), seq 2 5, seq 0 10 100 (шаг 10).
+  -s ','   разделитель вместо перевода строки;  -w  одинаковая ширина (01 02 … 10)
+  for i in $(seq 1 10); do curl -s -o /dev/null -w '%{http_code}\\n' http://localhost/; done`,
+  run({ args }) {
+    let sep = '\n';
+    let wide = false;
+    const nums = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === '-s') sep = args[(i += 1)] ?? '';
+      else if (arg.startsWith('-s')) sep = arg.slice(2);
+      else if (arg === '-w') wide = true;
+      else if (/^-?\d+(\.\d+)?$/.test(arg)) nums.push(Number(arg));
+      else return fail(`seq: invalid floating point argument: ‘${arg}’\nTry 'seq --help' for more information.\n`);
+    }
+    if (!nums.length) return fail("seq: missing operand\nTry 'seq --help' for more information.\n");
+    if (nums.length > 3) return fail(`seq: extra operand ‘${args.at(-1)}’\nTry 'seq --help' for more information.\n`);
+    const [first, step, last] = nums.length === 1 ? [1, 1, nums[0]] : nums.length === 2 ? [nums[0], 1, nums[1]] : nums;
+    if (step === 0) return fail(`seq: invalid Zero increment value: ‘0’\nTry 'seq --help' for more information.\n`);
+    const items = [];
+    for (let n = first; step > 0 ? n <= last : n >= last; n += step) {
+      items.push(String(n));
+      if (items.length > 100000) break;
+    }
+    const width = Math.max(...items.map((item) => item.length), 0);
+    const shown = wide ? items.map((item) => item.padStart(width, '0')) : items;
+    return ok(shown.length ? `${shown.join(sep)}\n` : '');
   },
 };
 
@@ -1600,7 +1660,7 @@ const help = {
   права:      chmod chown chgrp whoami id groups sudo
   процессы:   ps pgrep kill pkill top nproc
   сервисы:    systemctl journalctl crontab
-  сеть:       ss curl ping hostname
+  сеть:       ss curl ping hostname ufw
   пакеты:     apt
   архивы:     tar gzip gunzip
   время:      date
@@ -1616,7 +1676,7 @@ export const COMMANDS = {
   head, tail, wc, grep, sort, uniq, cut, sed, tee, find, du, df,
   chmod, chown, chgrp, whoami, id, groups, sudo,
   ps, kill, pkill, pgrep, top, nproc, systemctl, journalctl, crontab,
-  ss, curl, ping, hostname, ssh, scp,
+  ss, curl, ping, hostname, ssh, scp, ufw, seq,
   tar, gzip, gunzip: gzip,
   date, dirname: dirnameCommand, basename: basenameCommand, which, export: exportCommand, unset, env, bash, sh: bash, source, '.': source, history, clear, nano,
   true: trueCommand, false: falseCommand, test: testCommand, '[': bracket, man, help,

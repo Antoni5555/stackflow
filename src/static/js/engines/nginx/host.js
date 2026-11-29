@@ -113,7 +113,9 @@ export function check(fs, { root = true, conf = CONF } = {}) {
         throw e;
       }
     }));
-    if (logs) return { ok: false, syntaxOk: true, error: logs, warnings, files: result.files };
+    // журналы открываются раньше, чем создаётся разделяемая память зон limit_req
+    const late = logs ?? result.lateError;
+    if (late) return { ok: false, syntaxOk: true, error: late, warnings, files: result.files };
     return { ok: true, ...result };
   } catch (e) {
     if (!(e instanceof ConfError)) throw e;
@@ -198,6 +200,7 @@ export function hostRespond(fs, master, request) {
     connection,
     pid: worker.pid,
     peers: (state.nginxPeers ??= {}),
+    zones: (state.nginxZones ??= {}),
     accessLog: (path, line) => append(fs, path, line),
     errorLog: (text, fields, path) => append(fs, path, stamp('error', worker.pid, `*${connection} ${text}, client: ${fields.client}, server: ${fields.server}, request: "${fields.request}"${fields.upstream ? `, upstream: "${fields.upstream}"` : ''}${fields.host ? `, host: "${fields.host}"` : ''}`)),
     next: (name) => {

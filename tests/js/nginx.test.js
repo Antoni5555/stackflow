@@ -224,12 +224,14 @@ describe('ответы: location, try_files, return, add_header', () => {
   });
 
   it('444 — пустой ответ; бесконечный редирект — 50 переходов; --max-redirs', () => {
-    assert.deepEqual(get(sh, '/drop'), { out: '', err: 'curl: (52) Empty reply from server\n', code: 52 });
+    assert.deepEqual(get(sh, '/drop'), { out: '', err: '', code: 52 });   // -s: без сообщения
+    assert.equal(get(sh, '/drop', '-i').err, 'curl: (52) Empty reply from server\n');
     const loop = run(sh, 'curl -sIL http://shop.example/loop');
     assert.equal(loop.code, 47);
     assert.equal(loop.out.match(/^HTTP\/1\.1 301/gm).length, 51);
-    assert.equal(loop.err, 'curl: (47) Maximum (50) redirects followed\n');
-    assert.equal(run(sh, 'curl -sL --max-redirs 3 http://shop.example/loop').err, 'curl: (47) Maximum (3) redirects followed\n');
+    assert.equal(loop.err, '');   // -s — без сообщения, только код 47
+    assert.equal(run(sh, 'curl -IL http://shop.example/loop').err, 'curl: (47) Maximum (50) redirects followed\n');
+    assert.equal(run(sh, 'curl -sSL --max-redirs 3 http://shop.example/loop').err, 'curl: (47) Maximum (3) redirects followed\n');
     assert.match(run(sh, 'curl -sL http://shop.example/tmp').out, /^exact\n$/);
   });
 
@@ -247,7 +249,8 @@ describe('413 и 504', () => {
     assert.match(run(sh, 'sudo tail -2 /var/log/nginx/error.log').out,
       /\[error\] \d+#\d+: \*\d+ client intended to send too large body: 3000199 bytes, client: 127\.0\.0\.1, server: shop\.example, request: "POST \/api\/upload\/ HTTP\/1\.1", host: "shop\.example"\n.*too large body: 3000000 bytes/);
     assert.equal(run(sh, 'curl -s -F file=@small.txt -o /dev/null -w %{size_upload} http://127.0.0.1/').out, '699');
-    assert.deepEqual(run(sh, 'curl -s -F file=@nosuch.jpg http://127.0.0.1/'), { out: '', err: 'curl: (26) Failed to open/read local data from file/application\n', code: 26 });
+    assert.deepEqual(run(sh, 'curl -s -F file=@nosuch.jpg http://127.0.0.1/'), { out: '', err: '', code: 26 });
+    assert.equal(run(sh, 'curl -sS -F file=@nosuch.jpg http://127.0.0.1/').err, 'curl: (26) Failed to open/read local data from file/application\n');
   });
 
   it('медленное приложение: 504 по proxy_read_timeout, часы идут; gunicorn --timeout — 500', () => {
@@ -384,5 +387,99 @@ describe('Н11: log_format и журналы', () => {
     assert.match(run(sh, 'sudo nginx -t').err, /^nginx: the configuration file \/etc\/nginx\/nginx\.conf syntax is ok\n\S+ \S+ \[emerg\] \d+#\d+: open\(\) "\/var\/log\/shop\/access\.log" failed \(2: No such file or directory\)\nnginx: configuration file \/etc\/nginx\/nginx\.conf test failed\n$/);
     run(sh, 'sudo mkdir /var/log/shop');
     assert.equal(run(sh, 'sudo nginx -t').code, 0);
+  });
+});
+
+// --- шаг 3: allow/deny, limit_req (Н7), gzip, expires (Н9), curl -w ---
+
+const LIMITS = `limit_req_zone $binary_remote_addr zone=one:10m rate=1r/s;
+limit_req_zone $binary_remote_addr zone=two:10m rate=60r/m;
+server {
+    listen 81;
+    root /var/www/shop;
+    location /admin/ { allow 127.0.0.1; deny all; }
+    location /early/ { deny all; return 200 "early\\n"; }
+    location /api/ { limit_req zone=one; }
+    location /burst/ { limit_req zone=one burst=3 nodelay; limit_req_status 429; }
+    location /delay/ { limit_req zone=two burst=3; }
+    location /static/ { expires 30d; gzip on; gzip_types text/css; gzip_vary on; }
+    location /nogz/ { alias /var/www/shop/static/; expires max; }
+}
+`;
+function limited() {
+  const files = { '/etc/nginx/sites-available/shop': LIMITS, '/var/www/shop/index.html': '<h1>Shop</h1>\n', '/var/www/shop/static/app.css': 'body { color: red; }\n'.repeat(200) };
+  for (const dir of ['admin', 'api', 'burst', 'delay']) files[`/var/www/shop/${dir}/index.html`] = `${dir}\n`;
+  return shellFromSetup({ files, links: { '/etc/nginx/sites-enabled/shop': '/etc/nginx/sites-available/shop' }, services: { nginx: { active: true } } });
+}
+const codes = (sh, path, n) => run(sh, `for i in $(seq ${n}); do curl -s -o /dev/null -w "%{http_code} " http://127.0.0.1:81${path}; done`).out.trim();
+
+describe('Н7: allow/deny и limit_req', () => {
+  it('allow/deny: первое подходящее правило; запрет — 403 и access forbidden by rule; return раньше access', () => {
+    const sh = limited();
+    assert.equal(codes(sh, '/admin/', 1), '200');
+    assert.equal(run(sh, 'curl -s -o /dev/null -w %{http_code} http://10.0.0.5:81/admin/').out, '403');
+    assert.match(run(sh, 'sudo tail -1 /var/log/nginx/error.log').out, /\[error\] \d+#\d+: \*\d+ access forbidden by rule, client: 10\.0\.0\.5, server: , request: "GET \/admin\/ HTTP\/1\.1", host: "10\.0\.0\.5:81"/);
+    assert.equal(run(sh, 'curl -s http://10.0.0.5:81/early/').out, 'early\n');   // return — фаза rewrite, до deny
+  });
+
+  it('limit_req: 503 сверх нормы, burst+nodelay+429, без nodelay — ожидание; index не считается дважды', () => {
+    const sh = limited();
+    assert.equal(codes(sh, '/api/', 4), '200 503 503 503');
+    assert.match(run(sh, 'sudo tail -1 /var/log/nginx/error.log').out, /limiting requests, excess: (0\.9\d\d|1\.000) by zone "one", client: 127\.0\.0\.1/);
+    assert.equal(codes(sh, '/burst/', 6), '200 200 200 429 429 429');
+    const page = run(sh, 'curl -si http://127.0.0.1:81/burst/').out;
+    assert.match(page, /^HTTP\/1\.1 429 Too Many Requests\n[\s\S]*Content-Length: 178\n/);
+    const times = run(sh, 'for i in 1 2 3; do curl -s -o /dev/null -w "%{time_total}\\n" http://127.0.0.1:81/delay/; done').out.trim().split('\n').map(Number);
+    assert.ok(times[0] < 0.01 && times[1] > 0.9 && times[2] > 0.9, `ожидание: ${times}`);
+  });
+});
+
+describe('Н9: gzip и expires', () => {
+  it('--compressed: заголовки как у nginx, сжатый размер; без --compressed — обычный ответ с Vary', () => {
+    const sh = limited();
+    const head = headers(run(sh, 'curl -si --compressed http://127.0.0.1:81/static/app.css').out).map((line) => line.split(':')[0]);
+    assert.deepEqual(head, ['HTTP/1.1 200 OK', 'Server', 'Content-Type', 'Last-Modified', 'Transfer-Encoding', 'Connection', 'Vary', 'ETag', 'Expires', 'Cache-Control', 'Content-Encoding']);
+    assert.match(run(sh, 'curl -sI --compressed http://127.0.0.1:81/static/app.css').out, /ETag: W\/"[0-9a-f]+-1068"\nExpires: .*\nCache-Control: max-age=2592000\nContent-Encoding: gzip\n/);
+    const size = Number(run(sh, 'curl -s --compressed -o /dev/null -w %{size_download} http://127.0.0.1:81/static/app.css').out);
+    assert.ok(size > 60 && size < 120, `размер gzip ${size}`);
+    assert.match(run(sh, 'curl -s --compressed http://127.0.0.1:81/static/app.css').out, /^body \{ color: red; \}\n/);
+    const plain = run(sh, 'curl -sI http://127.0.0.1:81/static/app.css').out;
+    assert.match(plain, /Content-Length: 4200\n[\s\S]*Vary: Accept-Encoding\nETag: "[0-9a-f]+-1068"\n[\s\S]*Accept-Ranges: bytes/);
+    assert.match(run(sh, 'curl -sI http://127.0.0.1:81/nogz/app.css').out, /Expires: Thu, 31 Dec 2037 23:55:55 GMT\nCache-Control: max-age=315360000\n/);
+    assert.match(run(sh, 'curl -H "Accept-Encoding: gzip" http://127.0.0.1:81/static/app.css').err, /^Warning: Binary output can mess up your terminal/);
+    assert.doesNotMatch(run(sh, 'curl -sI --compressed http://127.0.0.1:81/').out, /Content-Encoding/);   // 14 байт < gzip_min_length
+  });
+});
+
+describe('curl -w и ошибки шага 3', () => {
+  it('-w: время, размер, адрес, редирект; неизвестное имя; 000 без соединения', () => {
+    const sh = limited();
+    assert.match(run(sh, 'curl -s -o /dev/null -w "%{time_total} %{size_download} %{url_effective} %{remote_ip}:%{remote_port} %{content_type} %{num_redirects}" http://127.0.0.1:81/static/app.css').out,
+      /^0\.000\d{3} 4200 http:\/\/127\.0\.0\.1:81\/static\/app\.css 127\.0\.0\.1:81 text\/css 0$/);
+    assert.equal(run(sh, 'curl -s -o /dev/null -w "%{redirect_url}" http://127.0.0.1:81/admin').out, 'http://127.0.0.1:81/admin/');
+    assert.deepEqual(run(sh, 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:1/'), { out: '000', err: '', code: 7 });
+    assert.equal(run(sh, 'curl -o /dev/null -w "%{nosuch}" http://127.0.0.1:81/').err, "curl: unknown --write-out variable: 'nosuch'\n");
+  });
+
+  const cases = [
+    ['rate', 'limit_req_zone $binary_remote_addr zone=a:10m rate=1x/s;\n', '[emerg] invalid rate "rate=1x/s" in /etc/nginx/sites-enabled/shop:1'],
+    ['burst', 'limit_req_zone $binary_remote_addr zone=a:10m rate=1r/s;\nserver {\n listen 82;\n location / { limit_req zone=a burst=x; }\n}\n', '[emerg] invalid burst value "burst=x" in /etc/nginx/sites-enabled/shop:4'],
+    ['статус', 'server {\n listen 82;\n location / { limit_req_status 200; }\n}\n', '[emerg] value must be between 400 and 599 in /etc/nginx/sites-enabled/shop:3'],
+    ['адрес', 'server {\n listen 82;\n location / { deny 10.0.0.0/33; }\n}\n', '[emerg] invalid parameter "10.0.0.0/33" in /etc/nginx/sites-enabled/shop:3'],
+    ['expires', 'server {\n listen 82;\n location / { expires 30x; }\n}\n', '[emerg] "expires" directive invalid value in /etc/nginx/sites-enabled/shop:3'],
+    ['gzip_comp_level', 'server {\n listen 82;\n location / { gzip_comp_level 12; }\n}\n', '[emerg] value must be between 1 and 9 in /etc/nginx/sites-enabled/shop:3'],
+  ];
+  for (const [name, site, expected] of cases) {
+    it(name, () => {
+      const sh = server(SITE);
+      sh.fs.as('root', () => sh.fs.writeFile('/etc/nginx/sites-available/shop', site));
+      assert.equal(firstError(sh), expected);
+    });
+  }
+
+  it('зона без limit_req_zone — после «syntax is ok»', () => {
+    const sh = server(SITE);
+    sh.fs.as('root', () => sh.fs.writeFile('/etc/nginx/sites-available/shop', 'server {\n listen 82;\n location / { limit_req zone=nope; }\n}\n'));
+    assert.match(run(sh, 'sudo nginx -t').err, /syntax is ok\n\S+ \S+ \[emerg\] \d+#\d+: zero size shared memory zone "nope"\nnginx: configuration file \/etc\/nginx\/nginx\.conf test failed\n$/);
   });
 });

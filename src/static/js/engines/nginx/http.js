@@ -3,7 +3,7 @@
 // client_max_body_size (413), proxy_read_timeout (504), add_header (always). Окружение (файлы,
 // приложение, журналы, часы) даёт вызывающий: сервер Linux-симулятора или контейнер Docker.
 
-import { COMBINED, compileRegex } from './config.js';
+import { COMBINED, compileRegex, parseRuleAddress, parseTime } from './config.js';
 
 export const REASONS = {
   200: 'OK', 201: 'Created', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently',
@@ -15,6 +15,65 @@ export const REASONS = {
 // add_header без always — только для этих кодов
 const HEADER_CODES = new Set([200, 201, 204, 206, 301, 302, 303, 304, 307, 308]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+// gzip сжимает только эти коды ответа
+const GZIP_CODES = new Set([200, 403, 404]);
+
+/**
+ * Размер после gzip (уровень 1) без самого сжатия — в браузере синхронного zlib нет:
+ * LZ77 по 3-байтным совпадениям (окно 32 КБ, длина до 258), литерал ~6.5 бит, ссылка ~18 бит,
+ * заголовок и конец gzip 18 байт, таблицы Хаффмана ~18. Для 4201 байта css (200 одинаковых
+ * строк) — 88, как у настоящего nginx.
+ */
+export function gzipSize(text) {
+  const bytes = new TextEncoder().encode(text);
+  const table = new Map();
+  let literals = 0;
+  let matches = 0;
+  for (let i = 0; i < bytes.length;) {
+    const key = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    const from = i + 2 < bytes.length ? table.get(key) : undefined;
+    if (i + 2 < bytes.length) table.set(key, i);
+    if (from !== undefined && i - from <= 32768) {
+      let length = 0;
+      while (length < 258 && i + length < bytes.length && bytes[from + length] === bytes[i + length]) length += 1;
+      if (length >= 3) {
+        matches += 1;
+        i += length;
+        continue;
+      }
+    }
+    literals += 1;
+    i += 1;
+  }
+  return 36 + Math.ceil((literals * 6.5 + matches * 18) / 8);
+}
+
+/** Адрес клиента подходит под allow/deny: all, IPv4/IPv6 с маской. */
+function ruleMatches(rule, client) {
+  const parsed = parseRuleAddress(rule);
+  if (!parsed || parsed.unix) return false;
+  if (parsed.all) return true;
+  if (parsed.v6 !== client.includes(':')) return false;
+  if (parsed.v6) return parsed.bits === 128 ? parsed.net === client : client.startsWith(parsed.net.replace(/::$/, ':'));
+  const num = (ip) => ip.split('.').reduce((acc, part) => acc * 256 + Number(part), 0);
+  const block = 2 ** (32 - parsed.bits);
+  return Math.floor(num(parsed.net) / block) === Math.floor(num(client) / block);
+}
+
+/** Заголовки expires: Expires и Cache-Control (у nginx — для 200, 201, 204, 206 и редиректов). */
+function expiresHeaders(args, now, modified) {
+  const value = args.at(-1);
+  if (value === 'off') return [];
+  const date = (ms) => new Date(ms).toUTCString();
+  if (value === 'epoch') return [['Expires', 'Thu, 01 Jan 1970 00:00:01 GMT'], ['Cache-Control', 'no-cache']];
+  if (value === 'max') return [['Expires', 'Thu, 31 Dec 2037 23:55:55 GMT'], ['Cache-Control', 'max-age=315360000']];
+  const negative = value.startsWith('-');
+  const ms = parseTime(value.replace(/^[-@]/, '')) ?? 0;
+  const base = args[0] === 'modified' ? modified : now;
+  const at = negative ? base - ms : base + ms;
+  const age = Math.round((at - now) / 1000);
+  return [['Expires', date(at)], ['Cache-Control', age <= 0 ? 'no-cache' : `max-age=${age}`]];
+}
 
 const utf8 = (text) => new TextEncoder().encode(text).length;
 
@@ -188,12 +247,37 @@ export function respond(model, request, env) {
     if (location) list.push(['Location', location]);
     list.push(['Connection', code === 413 || code === 400 ? 'close' : 'keep-alive']);
     if (late) list.push(['Location', late]);
-    const ranges = after.filter(([name]) => name === 'Accept-Ranges');
-    list.push(...after.filter(([name]) => name !== 'Accept-Ranges'), ...extra, ...ranges);
-    const bytes = request.method === 'HEAD' ? 0 : utf8(body);
+    const c = server ? conf() : null;
+    const type = headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1]?.split(';')[0] ?? '';
+    const length = Number(headers.find(([name]) => name.toLowerCase() === 'content-length')?.[1] ?? utf8(body));
+    // gzip: тип из gzip_types (text/html — всегда), длина не меньше gzip_min_length, клиент принимает gzip
+    const typeMatches = c?.gzip && (type === 'text/html' || c.gzipTypes.includes(type) || c.gzipTypes.includes('*'));
+    const compress = typeMatches && GZIP_CODES.has(code) && length >= c.gzipMin
+      && /\bgzip\b/.test(header('Accept-Encoding') ?? '')
+      && !headers.some(([name]) => name.toLowerCase() === 'content-encoding');
+    const lastModified = headers.find(([name]) => name === 'Last-Modified')?.[1];
+    const expires = c?.expires && (HEADER_CODES.has(code))
+      ? expiresHeaders(c.expires, env.now(), lastModified ? Date.parse(lastModified) : env.now()) : [];
+    let after2 = after;
+    if (compress) {
+      list.splice(list.findIndex(([name]) => name.toLowerCase() === 'content-length'), 1);
+      if (request.method !== 'HEAD') list.splice(list.findIndex(([name]) => name === 'Connection'), 0, ['Transfer-Encoding', 'chunked']);
+      after2 = after.filter(([name]) => name !== 'Accept-Ranges').map(([name, value]) => (name === 'ETag' ? [name, `W/${value}`] : [name, value]));
+    }
+    if (typeMatches && c.gzipVary) list.push(['Vary', 'Accept-Encoding']);
+    const ranges = after2.filter(([name]) => name === 'Accept-Ranges');
+    list.push(...after2.filter(([name]) => name !== 'Accept-Ranges'), ...expires, ...extra, ...ranges);
+    if (compress) list.push(['Content-Encoding', 'gzip']);
+    const packed = compress ? gzipSize(body) : null;
+    // в журнал — сжатое тело и разметка chunked
+    const sentBody = request.method === 'HEAD' ? 0 : packed === null ? utf8(body) : packed + packed.toString(16).length + 9;
     const head = utf8(`HTTP/1.1 ${code} ${reason}\r\n${list.map(([name, value]) => `${name}: ${value}\r\n`).join('')}\r\n`);
-    log(code, bytes, head + bytes);
-    return { code, reason, headers: list, body: request.method === 'HEAD' ? '' : body };
+    log(code, sentBody, head + sentBody);
+    return {
+      code, reason, headers: list, body: request.method === 'HEAD' ? '' : body,
+      ...(packed !== null ? { gzip: packed } : {}),
+      ...(state.elapsed ? { waited: state.elapsed } : {}),   // ожидание внутри nginx — curl считает в time_total
+    };
   };
   const log = (code, bytes, sent = bytes) => {
     const access = server ? conf().access : [{ path: '/var/log/nginx/access.log', format: 'combined' }];
@@ -245,9 +329,51 @@ export function respond(model, request, env) {
       return page(413);
     }
     if (c.ret) return doReturn(c.ret);
+    // фаза preaccess: limit_req (return выше уже сработал бы раньше — как у nginx); один раз на
+    // запрос — после внутреннего перехода (index, try_files) не считается снова, как limit_req_set
+    if (!state.limited) {
+      state.limited = c.limits.length > 0;
+      for (const limit of c.limits) {
+        const result = limitRequest(limit, c.limitStatus);
+        if (result) return result;
+      }
+    }
+    // фаза access: allow/deny — первое подходящее правило
+    for (const [action, address] of c.rules) {
+      if (!ruleMatches(address, request.client)) continue;
+      if (action === 'deny') {
+        errorLog('access forbidden by rule');
+        return fail(403);
+      }
+      break;
+    }
     if (c.tryFiles) return tryFiles(c.tryFiles);
     if (c.proxy) return proxy(c.proxy);
     return serveStatic();
+  }
+
+  /**
+   * limit_req (дырявое ведро, как ngx_http_limit_req_module): excess = прежний − rate·Δt + 1 (в
+   * тысячных); больше burst — отказ (limit_req_status, в error.log «limiting requests»), иначе без
+   * nodelay запрос ждёт (excess − delay)/rate. Состояние зон — env.zones.
+   */
+  function limitRequest(limit, status) {
+    const zone = model.zones?.[limit.zone];
+    if (!zone) return null;
+    const key = zone.key === '$binary_remote_addr' ? request.client : vars(zone.key);
+    if (!key) return null;
+    const store = env.zones ?? {};
+    const id = `${limit.zone} ${key}`;
+    const now = env.now();
+    const node = store[id];
+    const excess = node ? Math.max(node.excess - zone.rate * Math.abs(now - node.last) + 1000, 0) : 0;
+    if (node && excess > limit.burst * 1000) {
+      errorLog(`limiting requests, excess: ${(excess / 1000).toFixed(3)} by zone "${limit.zone}"`);
+      return fail(status);
+    }
+    store[id] = { excess, last: now };
+    if (!limit.nodelay && excess > limit.delay * 1000) wait(Math.round((excess - limit.delay * 1000) / zone.rate));
+    return null;
   }
 
   /** Переход внутри nginx на другой адрес (try_files, index, error_page). */

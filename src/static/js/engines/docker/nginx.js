@@ -36,7 +36,9 @@ export function checkContainer(hostFs, container, { conf = CONF } = {}) {
       const result = parseConfig({ ...configReader(fs), resolve: names, conf, warnings });
       // /var/log/nginx в образе есть всегда (access.log и error.log — ссылки на stdout и stderr)
       const logs = logFilesError(result.model, (dir) => dir === '/var/log/nginx' || fs.as('root', () => fs.exists(dir)));
-      if (logs) return { ok: false, syntaxOk: true, error: logs, warnings, files: result.files };
+      // журналы открываются раньше, чем создаётся разделяемая память зон limit_req
+      const late = logs ?? result.lateError;
+      if (late) return { ok: false, syntaxOk: true, error: late, warnings, files: result.files };
       return { ok: true, ...result };
     } catch (e) {
       if (!(e instanceof ConfError)) throw e;
@@ -113,6 +115,7 @@ export function nginxAnswer(hostFs, container, request, proxy = null) {
     connection,
     pid: worker,
     peers: (container.nginxPeers ??= {}),
+    zones: (container.nginxZones ??= {}),
     // в образе access.log и error.log — ссылки на stdout и stderr: строки уходят в docker logs
     accessLog: (path, line) => {
       if (path === '/var/log/nginx/access.log') container.logs.push({ t: now(), err: false, text: line });

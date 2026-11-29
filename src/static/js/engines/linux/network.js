@@ -120,9 +120,24 @@ export function appResponse(proc, path, req = {}) {
     headers: [['Server', server], ['Date', httpDate()], ['Content-Type', 'text/html; charset=utf-8'], ['Location', location], ['Content-Length', '0']],
   });
   const [route, query = ''] = path.split(/\?(.*)/s);
-  // APPEND_SLASH: /admin → /admin/; админка без входа — на страницу входа
+  // загрузка файлов: API без CSRF (csrf_exempt, require_POST) — для задач на client_max_body_size
+  if (route === '/upload/') {
+    if (!['POST', 'PUT'].includes(req.method)) {
+      return { code: 405, headers: [...headers('text/html; charset=utf-8', 0), ['Allow', 'POST']], body: '' };
+    }
+    const body = '{"status": "uploaded"}';
+    return { code: 200, headers: headers('application/json', body.length), body };
+  }
+  const known = ['/', '/health/', '/slow/', '/debug/headers/'].includes(route) || route.startsWith('/admin/');
+  // CSRF: POST (PUT, DELETE…) без токена на существующий адрес — 403, как у Django; неизвестный — 404 ниже
+  if (known && req.method && !['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(req.method)) {
+    return { code: 403, headers: headers('text/html; charset=utf-8', utf8(CSRF_PAGE)), body: CSRF_PAGE };
+  }
+  // APPEND_SLASH: /admin → /admin/; админка без входа — на страницу входа (любой её адрес)
   if (route === '/admin') return redirect(301, '/admin/');
-  if (route === '/admin/') return redirect(302, '/admin/login/?next=/admin/');
+  if (route.startsWith('/admin/') && !route.startsWith('/admin/login/')) {
+    return redirect(302, `/admin/login/?next=${encodeURI(path).replace(/[?&=]/g, encodeURIComponent)}`);
+  }
   if (route.startsWith('/admin/login/')) {
     const body = '<!DOCTYPE html>\n<html lang="ru">\n<head><title>Войти | Административный сайт Django</title></head>\n<body><h1>Администрирование Django</h1></body>\n</html>\n';
     return { code: 200, headers: headers('text/html; charset=utf-8', utf8(body)), body };
@@ -156,6 +171,9 @@ export function appResponse(proc, path, req = {}) {
   const body = '\n<!doctype html>\n<html lang="en">\n<head>\n  <title>Not Found</title>\n</head>\n<body>\n  <h1>Not Found</h1><p>The requested resource was not found on this server.</p>\n</body>\n</html>\n';
   return { code: 404, headers: headers('text/html; charset=utf-8', body.length), body };
 }
+
+// страница Django (DEBUG=False) при ошибке CSRF
+const CSRF_PAGE = '\n<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta http-equiv="content-type" content="text/html; charset=utf-8">\n  <meta name="robots" content="NONE,NOARCHIVE">\n  <title>403 Forbidden</title>\n</head>\n<body>\n  <h1>Forbidden <span>(403)</span></h1>\n  <p>CSRF verification failed. Request aborted.</p>\n</body>\n</html>\n';
 
 const GUNICORN_500 = '<html>\n  <head>\n    <title>Internal Server Error</title>\n  </head>\n  <body>\n    <h1><p>Internal Server Error</p></h1>\n    \n  </body>\n</html>\n';
 
@@ -217,6 +235,7 @@ export function httpRequest(fs, target, req) {
     // через unix-сокет gunicorn не знает адреса клиента; SERVER_PORT — из Host (сокет) или где слушает
     const hostPort = /:(\d+)$/.exec(req.hostHeader ?? '')?.[1];
     return appAnswer(fs, proc, req.path, {
+      method: req.method,
       headers: { Host: req.hostHeader, ...(req.headers ?? {}) },
       remoteAddr: target.unix ? '' : target.ip === '::1' ? '::1' : target.ip === SERVER_IP ? SERVER_IP : '127.0.0.1',
       port: target.unix ? hostPort ?? '80' : String(target.port),
@@ -250,6 +269,37 @@ function resolveName(fs, host) {
 const CURL_TYPES = { gif: 'image/gif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', svg: 'image/svg+xml', txt: 'text/plain', htm: 'text/html', html: 'text/html', pdf: 'application/pdf', xml: 'application/xml' };
 const BOUNDARY = 46;
 
+/**
+ * curl -w: %{http_code} %{time_total} %{size_download} и др. — как curl 8.5 (время — 6 знаков,
+ * учебная сеть быстрая: доли миллисекунды + ожидание приложения и limit_req). Неизвестное имя —
+ * ошибка в stderr и пустое значение.
+ */
+function writeOut(template, info) {
+  let err = '';
+  const total = info.waited / 1000 + 0.000231;
+  const values = {
+    http_code: String(info.answer.code).padStart(3, '0'), response_code: String(info.answer.code),
+    time_total: total.toFixed(6), time_connect: '0.000074', time_namelookup: '0.000012',
+    time_starttransfer: (total - 0.000022).toFixed(6), time_appconnect: '0.000000', time_pretransfer: '0.000083', time_redirect: '0.000000',
+    size_download: String(info.size), size_upload: String(info.body?.size ?? 0), size_header: String(utf8(`${info.headerText.replace(/\n/g, '\r\n')}\r\n\r\n`)),
+    size_request: '78', speed_download: String(Math.round(info.size / total)), speed_upload: '0',
+    url_effective: info.url.includes('://') ? info.url : `http://${info.url}`, remote_ip: info.ip, remote_port: String(info.port),
+    local_ip: info.ip, content_type: info.answer.headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1] ?? '',
+    num_redirects: String(info.redirects), redirect_url: info.location, scheme: 'HTTP', method: info.method,
+    http_version: '1.1', exitcode: '0', errormsg: '', num_connects: '1', num_headers: String(info.answer.headers.length),
+  };
+  const text = template.replace(/%\{(\w+)\}|%%|\\n|\\t|\\r/g, (match, name) => {
+    if (match === '%%') return '%';
+    if (match === '\\n') return '\n';
+    if (match === '\\t') return '\t';
+    if (match === '\\r') return '\r';
+    if (name in values) return values[name];
+    err += `curl: unknown --write-out variable: '${name}'\n`;
+    return '';
+  });
+  return { text, err };
+}
+
 // --- curl ---
 
 export const curl = {
@@ -262,6 +312,18 @@ export const curl = {
   curl -F file=@photo.jpg …        отправить файл формой;  --data-binary @файл  — файл как есть
   curl --unix-socket /run/gunicorn.sock http://localhost/   через unix-сокет`,
   run(ctx) {
+    // -s — без сообщений об ошибках и предупреждений (с -S ошибки остаются), как у curl
+    const silent = ctx.args.some((arg) => arg === '--silent' || /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg) && !arg.startsWith('--'));
+    const showError = ctx.args.some((arg) => arg === '--show-error' || /^-[a-zA-Z]*S[a-zA-Z]*$/.test(arg) && !arg.startsWith('--'));
+    const result = curlRun(ctx);
+    if (!silent || result.chunks) return result;
+    const err = (result.err ?? '').split('\n').filter((line) => !(line.startsWith('Warning: ') || (!showError && /^curl: (\(\d+\)|Failed to open)/.test(line)))).join('\n');
+    return { ...result, err };
+  },
+};
+
+function curlRun(ctx) {
+  {
     const opts = { method: null, head: false, include: false, verbose: false, follow: false, fail: false, maxRedirs: 50 };
     let url = null;
     let output = null;
@@ -280,7 +342,8 @@ export const curl = {
       else if (arg === '-v' || arg === '--verbose') opts.verbose = true;
       else if (arg === '-L' || arg === '--location') opts.follow = true;
       else if (arg === '-f' || arg === '--fail') opts.fail = true;
-      else if (arg === '-s' || arg === '--silent' || arg === '-S' || arg === '--show-error' || arg === '-k' || arg === '--insecure' || arg === '--compressed') continue;
+      else if (arg === '--compressed') opts.compressed = true;
+      else if (arg === '-s' || arg === '--silent' || arg === '-S' || arg === '--show-error' || arg === '-k' || arg === '--insecure') continue;
       else if (arg === '-o' || arg === '--output') output = args[(i += 1)];
       else if (arg === '-w' || arg === '--write-out') write = args[(i += 1)];
       else if (arg === '--max-redirs') opts.maxRedirs = Number(args[(i += 1)]);
@@ -366,6 +429,8 @@ export const curl = {
     let out = '';
     let current = url;
     let currentHost = null;
+    let redirects = 0;
+    let waited = 0;   // мс ожидания (медленное приложение, limit_req) — для %{time_total}
     for (let hop = 0; ; hop += 1) {
       const match = /^(?:(https?):\/\/)?([^/:?]+|\[[^\]]+\])(?::(\d+))?([/?].*)?$/.exec(current);
       if (!match) return fail(`curl: (3) URL rejected: Malformed input to a URL function\n`, 3);
@@ -385,8 +450,8 @@ export const curl = {
       const target = socket ? { unix: socket, host, port } : { host, ip, port };
       const sentHost = hostHeader ?? `${host}${port === (scheme === 'https' ? 443 : 80) ? '' : `:${port}`}`;
       if (opts.verbose) err += `*   Trying ${socket ?? `${ip}:${port}`}...\n`;
-      // как curl: User-Agent и Accept есть всегда
-      const sent = { 'User-Agent': 'curl/8.5.0', Accept: '*/*', ...headers };
+      // как curl: User-Agent и Accept есть всегда; --compressed — просит сжатие
+      const sent = { 'User-Agent': 'curl/8.5.0', Accept: '*/*', ...(opts.compressed ? { 'Accept-Encoding': 'deflate, gzip, br, zstd' } : {}), ...headers };
       const ask = () => (hooked ? hooked.answer() : httpRequest(ctx.fs, target, { method: opts.method, path, hostHeader: sentHost, headers: sent, body }));
       if (scheme === 'https' && !socket) {
         const answer = ask();
@@ -394,20 +459,27 @@ export const curl = {
         return { out, err: `${err}curl: (35) OpenSSL/3.0.13: error:0A00010B:SSL routines::wrong version number\n`, code: 35 };
       }
       const answer = ask();
-      if (answer.error) return { out, err: `${err}curl: (${answer.error[0]}) ${answer.error[1]}\n`, code: answer.error[0] };
+      // не соединился: -w всё равно печатает (http_code — 000)
+      const failed = (code, text) => ({
+        out: write ? `${out}${writeOut(write, { answer: { code: 0, headers: [] }, body, redirects, waited, ip: ip ?? '', port, method: opts.method, url: current, headerText: '', size: 0, location: '' }).text}` : out,
+        err: `${err}${text}`, code,
+      });
+      if (answer.error) return failed(answer.error[0], `curl: (${answer.error[0]}) ${answer.error[1]}\n`);
       if (answer.close) return { out, err: `${err}curl: (52) Empty reply from server\n`, code: 52 };
       // прямой запрос к приложению: curl ждёт, пока оно «думает»
       if (answer.delay) advanceClock(answer.delay);
+      waited += (answer.delay ?? 0) + (answer.waited ?? 0);
       const status = `HTTP/1.1 ${answer.code} ${answer.reason ?? STATUS_TEXT[answer.code] ?? ''}`.trimEnd();
       const headerText = [status, ...answer.headers.map(([name, value]) => `${name}: ${value}`)].join('\n');
       if (opts.verbose) {
-        err += `* Connected to ${host} (${socket ?? ip}) port ${port}\n> ${opts.method} ${path} HTTP/1.1\n> Host: ${sentHost}\n> User-Agent: curl/8.5.0\n> Accept: */*\n`;
-        err += `${Object.entries(headers).map(([name, value]) => `> ${name}: ${value}\n`).join('')}>\n`;
+        err += `* Connected to ${host} (${socket ?? ip}) port ${port}\n> ${opts.method} ${path} HTTP/1.1\n> Host: ${sentHost}\n`;
+        err += `${Object.entries(sent).map(([name, value]) => `> ${name}: ${value}\n`).join('')}>\n`;
         err += `${headerText.split('\n').map((line) => `< ${line}`).join('\n')}\n<\n`;
       }
       const location = answer.headers.find(([name]) => name === 'Location')?.[1];
       if (opts.follow && location && answer.code >= 300 && answer.code < 400) {
         if (opts.include || opts.head) out += `${headerText}\n\n`;
+        redirects += 1;
         if (hop >= opts.maxRedirs) return { out, err: `${err}curl: (47) Maximum (${opts.maxRedirs}) redirects followed\n`, code: 47 };
         current = location.startsWith('/') ? `${scheme}://${host}${portText ? `:${portText}` : ''}${location}` : location;
         // 301/302/303 после POST — дальше GET без тела, как у curl
@@ -421,6 +493,17 @@ export const curl = {
         return { out, err: `${err}curl: (22) The requested URL returned error: ${answer.code}\n`, code: 22 };
       }
       let text = opts.method === 'HEAD' ? '' : answer.body;
+      // тело сжато (gzip), а --compressed нет — двоичные данные: в терминал curl их не выводит
+      const binary = answer.gzip !== undefined && !opts.compressed && opts.method !== 'HEAD';
+      if (binary) {
+        if (!output && ctx.tty) {
+          return {
+            out, code: 23,
+            err: `${err}Warning: Binary output can mess up your terminal. Use "--output -" to tell \nWarning: curl to output it to your terminal anyway, or consider "--output \nWarning: <FILE>" to save to a file.\n`,
+          };
+        }
+        text = `\x1f\x8b${'\x00'.repeat(Math.max(answer.gzip - 2, 0))}`;
+      }
       if (opts.head || opts.include) text = `${headerText}\n\n${text}`;
       if (output) {
         try {
@@ -432,12 +515,21 @@ export const curl = {
       } else {
         out += text;
       }
-      if (write) out += write.replace(/%\{http_code\}/g, String(answer.code)).replace(/%\{size_upload\}/g, String(body?.size ?? 0)).replace(/\\n/g, '\n');
+      if (write) {
+        const result = writeOut(write, {
+          answer, body, redirects, waited, ip: ip ?? '', port, method: opts.method, url: current, headerText,
+          size: answer.gzip !== undefined ? answer.gzip : utf8(answer.body ?? ''),
+          // %{redirect_url} — всегда полный адрес (относительный Location curl дополняет)
+          location: opts.follow || !location ? '' : location.startsWith('/') ? `${scheme}://${host}${portText ? `:${portText}` : ''}${location}` : location,
+        });
+        out += result.text;
+        err += result.err;
+      }
       if (opts.verbose) err += `* Connection #0 to host ${host} left intact\n`;
       return { out, err, code: 0 };
     }
-  },
-};
+  }
+}
 
 // --- ping, hostname, ssh, scp ---
 

@@ -652,3 +652,54 @@ describe('sed: $ и ^ в середине BRE — обычные символы'
     assert.equal(out("echo 'ab' | sed 's/^a/W/'"), 'Wb\n');
   });
 });
+
+describe('ufw, grep -o, seq, учебный Django (шаг 3 учебного Nginx)', () => {
+  it('ufw: правила неактивным, вопрос при enable, status/verbose/numbered, delete, ошибки', () => {
+    const sh = shell({ services: { nginx: { active: true } } });
+    assert.equal(run(sh, 'ufw status').err, 'ERROR: You need to be root to run this script\n');
+    assert.equal(run(sh, 'sudo ufw status').out, 'Status: inactive\n');
+    assert.equal(run(sh, 'sudo ufw allow OpenSSH').out, 'Rules updated\nRules updated (v6)\n');
+    run(sh, 'sudo ufw allow "Nginx Full"; sudo ufw deny 5432; sudo ufw allow from 203.0.113.7 to any port 22');
+    assert.match(run(sh, 'sudo ufw enable').out, /^Command may disrupt existing ssh connections\. Proceed with operation \(y\|n\)\? \n$/);
+    assert.equal(run(sh, 'sudo ufw status').out, 'Status: inactive\n');
+    assert.equal(run(sh, 'echo y | sudo ufw enable').out, 'Command may disrupt existing ssh connections. Proceed with operation (y|n)? Firewall is active and enabled on system startup\n');
+    assert.equal(run(sh, 'sudo ufw status').out, [
+      'Status: active', '', 'To                         Action      From', '--                         ------      ----',
+      'OpenSSH                    ALLOW       Anywhere                  ', 'Nginx Full                 ALLOW       Anywhere                  ',
+      '5432                       DENY        Anywhere                  ', '22                         ALLOW       203.0.113.7               ',
+      'OpenSSH (v6)               ALLOW       Anywhere (v6)             ', 'Nginx Full (v6)            ALLOW       Anywhere (v6)             ',
+      '5432 (v6)                  DENY        Anywhere (v6)             ', '', '',
+    ].join('\n'));
+    assert.match(run(sh, 'sudo ufw status verbose').out, /^Status: active\nLogging: on \(low\)\nDefault: deny \(incoming\), allow \(outgoing\), deny \(routed\)\nNew profiles: skip\n\n[\s\S]*80,443\/tcp \(Nginx Full\) {4}ALLOW IN {4}Anywhere/);
+    assert.match(run(sh, 'sudo ufw status numbered').out, /\n\[ 3\] 5432 {23}DENY IN {5}Anywhere/);
+    assert.equal(run(sh, 'echo y | sudo ufw delete 3').out, 'Deleting:\n deny 5432\nProceed with operation (y|n)? Rule deleted\n');
+    assert.equal(run(sh, 'sudo ufw delete allow 9999').out, 'Could not delete non-existent rule\nCould not delete non-existent rule (v6)\n');
+    assert.equal(run(sh, 'sudo ufw allow 99999').err, 'ERROR: Bad port\n');
+    assert.equal(run(sh, 'sudo ufw allow foo').err, "ERROR: Could not find a profile matching 'foo'\n");
+    assert.equal(run(sh, 'sudo ufw allow 80,443').err, "ERROR: Must specify 'tcp' or 'udp' with multiple ports\n");
+    assert.equal(run(sh, 'sudo ufw default deny incoming').out, "Default incoming policy changed to 'deny'\n(be sure to update your rules accordingly)\n");
+    assert.equal(run(sh, 'sudo ufw disable').out, 'Firewall stopped and disabled on system startup\n');
+  });
+
+  it('grep -o и seq', () => {
+    const sh = shell({ files: { '/home/shop/a.log': '1.2.3.4 "GET / HTTP/1.1" 200 5\n5.6.7.8 "GET /x HTTP/1.1" 404 9\n' } });
+    assert.equal(run(sh, 'grep -o "[0-9]\\{3\\} " a.log').out, '200 \n404 \n');
+    assert.equal(run(sh, 'grep -on "GET [^ ]*" a.log').out, '1:GET /\n2:GET /x\n');
+    assert.equal(run(sh, 'grep -c -e GET -e 404 a.log').out, '2\n');
+    assert.equal(run(sh, 'grep -ie "get /x" a.log').out, '5.6.7.8 "GET /x HTTP/1.1" 404 9\n');
+    assert.equal(run(sh, 'seq 3').out, '1\n2\n3\n');
+    assert.equal(run(sh, 'seq -s, 2 2 8').out, '2,4,6,8\n');
+    assert.equal(run(sh, 'seq -w 8 10').out, '08\n09\n10\n');
+    assert.equal(run(sh, 'echo $(seq 3)').out, '1 2 3\n');
+  });
+
+  it('учебный Django: админка без входа — 302 на вход, POST без CSRF — 403, неизвестный адрес — 404', () => {
+    const sh = shell({ processes: [{ command: 'python3 manage.py runserver', user: 'shop' }], files: { '/home/shop/photo.jpg': 'x' } });
+    assert.equal(run(sh, 'curl -s -o /dev/null -w "%{http_code} %{redirect_url}" http://127.0.0.1:8000/admin/products/').out, '302 http://127.0.0.1:8000/admin/login/?next=/admin/products/');
+    assert.equal(run(sh, 'curl -s -X POST -o /dev/null -w %{http_code} http://127.0.0.1:8000/').out, '403');
+    assert.match(run(sh, 'curl -s -X POST http://127.0.0.1:8000/admin/login/').out, /CSRF verification failed\. Request aborted\./);
+    assert.equal(run(sh, 'curl -s -d a=1 -o /dev/null -w %{http_code} http://127.0.0.1:8000/nope/').out, '404');
+    assert.equal(run(sh, 'curl -s -F image=@photo.jpg http://127.0.0.1:8000/upload/').out, '{"status": "uploaded"}');
+    assert.equal(run(sh, 'curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8000/upload/').out, '405');
+  });
+});

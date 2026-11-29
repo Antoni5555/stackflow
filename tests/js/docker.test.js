@@ -314,7 +314,7 @@ describe('порты, curl и тома', () => {
     run(sh, 'docker run -d --name db -p 5432:5432 -e POSTGRES_PASSWORD=x postgres:16');
     assert.equal(run(sh, 'curl -s localhost:5432').code, 52);
     run(sh, 'docker run -d --name wrong -p 9000:8000 nginx:1.27-alpine');
-    assert.equal(run(sh, 'curl -s localhost:9000').err, 'curl: (56) Recv failure: Connection reset by peer\n');
+    assert.equal(run(sh, 'curl localhost:9000').err, 'curl: (56) Recv failure: Connection reset by peer\n');
     run(sh, 'docker stop web');
     assert.equal(run(sh, 'curl -s localhost:8080').code, 7);
   });
@@ -561,7 +561,7 @@ describe('сети и тома (шаг 3)', () => {
     run(sh, 'docker run -d --name web --network shop nginx:1.27-alpine');
     assert.match(run(sh, 'docker exec web curl -s web').out, /Welcome to nginx!/);
     assert.equal(run(sh, 'docker exec web curl -s shop-db:5432').code, 52);
-    assert.equal(run(sh, 'docker exec web curl -s nosuch').err, 'curl: (6) Could not resolve host: nosuch\n');
+    assert.equal(run(sh, 'docker exec web curl nosuch').err, 'curl: (6) Could not resolve host: nosuch\n');
     assert.match(run(sh, 'curl -sI 172.18.0.3').out, /^HTTP\/1\.1 200 OK\nServer: nginx\/1\.27\.5/);
   });
 
@@ -660,7 +660,7 @@ describe('docker build, свой образ, реестр (шаг 4)', () => {
     const sh = project({ '/home/shop/shop/Dockerfile': DOCKERFILE.replace('0.0.0.0:8000', '127.0.0.1:8000') });
     run(sh, 'docker build -t local .');
     run(sh, 'docker run -d --name web -p 58000:8000 local');
-    assert.equal(run(sh, 'curl -s localhost:58000').err, 'curl: (56) Recv failure: Connection reset by peer\n');
+    assert.equal(run(sh, 'curl localhost:58000').err, 'curl: (56) Recv failure: Connection reset by peer\n');
     const broken = project({ '/home/shop/shop/Dockerfile': DOCKERFILE.replace('shop.wsgi', 'store.wsgi') });
     run(broken, 'docker build -t broken .');
     run(broken, 'docker run -d --name web broken');

@@ -45,9 +45,20 @@ export class Terminal {
   /** Напечатать текст: kind — out, err или muted. */
   print(text, kind = 'out') {
     if (!text) return;
+    // прошлый вывод того же вида без \n в конце — продолжаем ту же строку
+    // (for … curl -w "%{http_code} " печатает «200 503 503» в одну строку, как настоящий терминал)
+    const last = this.output.lastElementChild;
+    if (last?.dataset.open === kind) {
+      last.dataset.raw += text;
+      last.textContent = last.dataset.raw.replace(/\n$/, '');
+      last.dataset.open = last.dataset.raw.endsWith('\n') ? '' : kind;
+      return;
+    }
     const div = document.createElement('div');
     div.className = `terminal__out${kind === 'out' ? '' : ` terminal__out--${kind}`}`;
     div.textContent = text.replace(/\n$/, '');
+    div.dataset.raw = text;
+    div.dataset.open = text.endsWith('\n') ? '' : kind;
     this.output.append(div);
     while (this.output.childElementCount > MAX_LINES) this.output.firstElementChild.remove();
   }
