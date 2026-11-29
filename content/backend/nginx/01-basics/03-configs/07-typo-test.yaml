@@ -1,0 +1,76 @@
+title: "Опечатка в конфиге"
+type: exercise
+difficulty: 2
+pitfall: "Ошибку в конфиге ищут через nginx -t до reload: он назовёт директиву, файл и строку."
+statement: |
+  Коллега написал конфиг магазина `/etc/nginx/sites-available/shop`, но сайт ещё не включён — отвечает «Welcome to nginx!». Говорят, в конфиге опечатка. Включите сайт: найдите ошибку командой `sudo nginx -t`, исправьте её и примените конфиг без остановки Nginx. Последней командой покажите главную страницу: `curl -s http://localhost/`.
+setup:
+  cwd: /home/shop
+  files:
+    /etc/nginx/sites-available/shop:
+      content: |
+        server {
+            listen 80;
+            server_name shop.example localhost;
+
+            location /static/ {
+                alias /srv/shop/static/;
+            }
+
+            location / {
+                proxy_pas http://127.0.0.1:8000;
+            }
+        }
+      owner: root
+    /etc/systemd/system/gunicorn.service:
+      content: |
+        [Unit]
+        Description=Gunicorn for shop
+        After=network.target
+
+        [Service]
+        User=shop
+        Group=shop
+        WorkingDirectory=/srv/shop
+        ExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 config.wsgi:application
+        Restart=always
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+    /srv/shop/manage.py: |
+      import os
+    /srv/shop/static/css/main.css: |
+      body {}
+    /srv/shop/venv/bin/gunicorn:
+      content: |
+        #!/srv/shop/venv/bin/python3
+      mode: '755'
+  services:
+    gunicorn: {active: true, enabled: true}
+    nginx: {active: true, enabled: true}
+check:
+  type: state
+  expect:
+    - path: /etc/nginx/sites-enabled/shop
+      link_to: /etc/nginx/sites-available/shop
+      fail: "В sites-enabled нет ссылки shop на /etc/nginx/sites-available/shop. Создайте её: sudo ln -s … (копия не подойдёт)."
+    - path: /etc/nginx/sites-available/shop
+      contains: '^\s*proxy_pass\s+http://127\.0\.0\.1:8000/?\s*;'
+      fail: "В конфиге магазина всё ещё ошибка. Что пишет sudo nginx -t? Там имя директивы и номер строки."
+    - service: nginx
+      active: true
+      fail: "Nginx не работает — а сайт нужно было включить без остановки. Запустите его: sudo systemctl start nginx."
+    - output_matches: '<h1>Магазин</h1>'
+      fail: "Последняя команда — curl -s http://localhost/ — должна показать страницу магазина. Видите «Welcome to nginx!»? Nginx не перечитал конфиг: sudo nginx -t, затем sudo systemctl reload nginx."
+solution: |
+  sudo ln -s /etc/nginx/sites-available/shop /etc/nginx/sites-enabled/
+  sudo sed -i 's|proxy_pas |proxy_pass |' /etc/nginx/sites-available/shop
+  sudo nginx -t
+  sudo systemctl reload nginx
+  curl -s http://localhost/
+hints:
+  - "Сначала ссылка в `sites-enabled`, потом `sudo nginx -t` — он проверяет только включённые сайты."
+  - "`unknown directive \"proxy_pas\"` — не хватает буквы. Исправьте в `sudo nano /etc/nginx/sites-available/shop` или `sudo sed -i 's|proxy_pas |proxy_pass |' …`, затем `sudo nginx -t` и `sudo systemctl reload nginx`."
+explanation: |
+  `nginx -t` проверяет конфиги, не трогая работающий Nginx, и называет ошибку: `[emerg] unknown directive "proxy_pas" in /etc/nginx/sites-enabled/shop:10`. Проверяются только подключённые файлы — пока ссылки нет, `nginx -t` говорит `test is successful`. Если сразу сделать `reload`, systemd ответит `Job for nginx.service failed`, и причину придётся искать в `systemctl status nginx`. `restart` с такой опечаткой уронил бы сайт.

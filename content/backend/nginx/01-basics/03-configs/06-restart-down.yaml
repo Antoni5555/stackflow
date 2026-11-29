@@ -68,4 +68,4 @@ hints:
   - "Запустите Nginx и посмотрите, что пишет `systemctl status nginx`: там файл и номер строки."
   - "`unexpected end of file, expecting \"}\"` — не закрыт блок. Допишите скобку: `echo \"}\" | sudo tee -a /etc/nginx/sites-available/shop` (или в `sudo nano`), затем `sudo systemctl start nginx`."
 explanation: |
-  `restart` сначала остановил Nginx, а запуститься с битым конфигом он не смог. В журнале — `nginx: [emerg] unexpected end of file, expecting "}" in /etc/nginx/sites-enabled/shop:12`: файл кончился, а блок `server` не закрыт. Путь указан через `sites-enabled` — так Nginx подключил файл, правим его в `sites-available`. Сделай коллега `nginx -t` и `reload`, сайт бы не падал: `reload` с ошибкой оставляет старый конфиг.
+  `restart` сначала остановил Nginx, а запуститься с битым конфигом он не смог. В журнале — `[emerg] unexpected end of file, expecting "}" in /etc/nginx/sites-enabled/shop:12`: файл кончился, а блок `server` не закрыт. Путь указан через `sites-enabled` — так Nginx подключил файл, правим его в `sites-available`. Сделай коллега `nginx -t` и `reload`, сайт бы не падал: `reload` с ошибкой оставляет старый конфиг.

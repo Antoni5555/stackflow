@@ -86,9 +86,14 @@ curl -s -H "Host: evil.example" http://127.0.0.1/ | grep title
 Запрос получил сервер по умолчанию — сайт `default`. В нём `listen 80 default_server;`.
 
 ### Шаг 4. Два сервера по умолчанию
-Если пометить `default_server` ещё и магазин, `nginx -t` откажет. Вывод настоящего nginx 1.24:
+Если пометить `default_server` ещё и магазин, `nginx -t` откажет:
+```bash
+sudo sed -i 's|listen 80;|listen 80 default_server;|' /etc/nginx/sites-available/shop
+sudo nginx -t
 ```
-nginx: [emerg] a duplicate default server for 0.0.0.0:80 in /etc/nginx/sites-enabled/shop:2
+Результат:
+```
+2026/11/29 19:05:25 [emerg] 1217#1217: a duplicate default server for 0.0.0.0:80 in /etc/nginx/sites-enabled/shop:2
 nginx: configuration file /etc/nginx/nginx.conf test failed
 ```
 Сначала уберите `default_server` у `default` (или выключите этот сайт), потом ставьте его у своего.

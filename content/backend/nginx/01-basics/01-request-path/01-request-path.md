@@ -115,7 +115,7 @@ sudo tail -n 1 /var/log/nginx/error.log
 ```
 Результат:
 ```
-2026/11/29 15:19:08 [error] 1206#1206: *1 connect() failed (111: Connection refused) while connecting to upstream, upstream: "http://127.0.0.1:8000/", client: 127.0.0.1, server: shop.example, request: "HEAD / HTTP/1.1", host: "localhost"
+2026/11/29 15:19:08 [error] 1206#1206: *1 connect() failed (111: Connection refused) while connecting to upstream, client: 127.0.0.1, server: shop.example, request: "HEAD / HTTP/1.1", upstream: "http://127.0.0.1:8000/", host: "localhost"
 ```
 `upstream` — так Nginx называет сервер, которому передаёт запросы. Каждый запрос, удачный или нет, — строка в `access.log`:
 ```bash

@@ -59,7 +59,7 @@ HTTP/1.1 404 Not Found
 Server: nginx/1.24.0 (Ubuntu)
 Date: Sun, 29 Nov 2026 12:55:54 GMT
 Content-Type: text/html
-Content-Length: 155
+Content-Length: 162
 Connection: keep-alive
 ```
 `Content-Type: text/html` и короткая страница — это 404 самого Nginx. От Django был бы `charset=utf-8`.
@@ -83,14 +83,17 @@ grep -n alias /etc/nginx/sites-available/shop
 ```
 
 ### Шаг 3. Исправить и проверить
-Добавляем слеш, перечитываем конфиг, повторяем запрос:
+Добавляем слеш, проверяем и перечитываем конфиг, повторяем запрос:
 ```bash
 sudo sed -i 's|alias /srv/shop/static;|alias /srv/shop/static/;|' /etc/nginx/sites-available/shop
+sudo nginx -t
 sudo systemctl reload nginx
 curl -I http://localhost/static/css/main.css
 ```
 Результат:
 ```
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
 HTTP/1.1 200 OK
 Server: nginx/1.24.0 (Ubuntu)
 Date: Sun, 29 Nov 2026 12:55:54 GMT
@@ -98,7 +101,7 @@ Content-Type: text/css
 Content-Length: 8
 Connection: keep-alive
 ```
-`Content-Type: text/css` — браузер применит стили. На настоящем сервере перед `reload` — `sudo nginx -t`.
+`Content-Type: text/css` — браузер применит стили.
 
 ## Частые ошибки
 - **`alias` без слеша при `location` со слешем.** Склейка `/srv/shop/staticcss/…` — 404. Слеш в конце ставят у обоих или ни у одного.

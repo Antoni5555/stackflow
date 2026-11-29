@@ -44,7 +44,7 @@ reading_time: 11
 | `sudo systemctl restart nginx` | остановить и запустить | Nginx не запустится — сайт лежит |
 
 ## На практике
-Задача: включить на сервере новый сайт магазина `shop`. Его конфиг уже лежит в `sites-available`, пока работает только страница-заглушка Nginx. Вывод `nginx -t` снят с настоящего nginx 1.24, остальной — из тренажёра курса.
+Задача: включить на сервере новый сайт магазина `shop`. Его конфиг уже лежит в `sites-available`, пока работает только страница-заглушка Nginx. Вывод — из тренажёра курса.
 
 ### Шаг 1. Что подключено сейчас
 Смотрим главный конфиг и включённые сайты:
@@ -54,11 +54,14 @@ ls -l /etc/nginx/sites-enabled/
 ```
 Результат:
 ```
-    include /etc/nginx/sites-enabled/*;
+include /etc/nginx/modules-enabled/*.conf;
+	include /etc/nginx/mime.types;
+	include /etc/nginx/conf.d/*.conf;
+	include /etc/nginx/sites-enabled/*;
 total 0
 lrwxrwxrwx 1 root root 34 Nov 29 15:19 default -> /etc/nginx/sites-available/default
 ```
-В настоящем `nginx.conf` Ubuntu рядом есть ещё `include /etc/nginx/conf.d/*.conf;` и `include /etc/nginx/mime.types;`. Включён только сайт `default` — отсюда «Welcome to nginx!».
+Сайты Nginx берёт из `sites-enabled`, а ещё подключает модули, таблицу типов файлов `mime.types` и папку `conf.d`. Включён только сайт `default` — отсюда «Welcome to nginx!».
 
 ### Шаг 2. Читаем конфиг сайта
 Конфиг магазина:
@@ -121,10 +124,10 @@ sudo nginx -t
 ```
 Результат:
 ```
-nginx: [emerg] unexpected "}" in /etc/nginx/sites-enabled/shop:11
+2026/11/29 19:05:04 [emerg] 1225#1225: unexpected "}" in /etc/nginx/sites-enabled/shop:11
 nginx: configuration file /etc/nginx/nginx.conf test failed
 ```
-Nginx указывает на строку 11 со скобкой, а не на строку 10, где пропущена `;`. Без `;` он читает `}` как продолжение директивы `proxy_pass`. Ищите ошибку **на указанной строке и строкой выше**. Путь — `sites-enabled/shop`, как Nginx его подключил; правим файл в `sites-available` — это тот же файл. Другие частые сообщения:
+В начале строки — время и номер процесса, `[emerg]` — уровень «авария»: с такой ошибкой Nginx не запустится. Nginx указывает на строку 11 со скобкой, а не на строку 10, где пропущена `;`. Без `;` он читает `}` как продолжение директивы `proxy_pass`. Ищите ошибку **на указанной строке и строкой выше**. Путь — `sites-enabled/shop`, как Nginx его подключил; правим файл в `sites-available` — это тот же файл. Другие частые сообщения:
 
 **Таблица 3.** Ошибки `nginx -t` и что они значат.
 

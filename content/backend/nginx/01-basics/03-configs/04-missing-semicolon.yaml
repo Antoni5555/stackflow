@@ -6,7 +6,7 @@ statement: |
   После правки конфига магазина:
   ```
   $ sudo nginx -t
-  nginx: [emerg] unexpected "}" in /etc/nginx/sites-enabled/shop:11
+  2026/11/29 19:05:04 [emerg] 1225#1225: unexpected "}" in /etc/nginx/sites-enabled/shop:11
   nginx: configuration file /etc/nginx/nginx.conf test failed
   ```
   На строке 11 стоит обычная закрывающая скобка, и с ней всё в порядке. Найдите настоящую ошибку и исправьте конфиг.

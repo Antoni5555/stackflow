@@ -27,7 +27,7 @@
     ```
     default  shop
     ```
-    Удалили только ссылку — файл в `sites-available` остался, вернуть сайт можно новым `ln -s`. На настоящем сервере перед `reload` — `sudo nginx -t`.
+    Удалили только ссылку — файл в `sites-available` остался, вернуть сайт можно новым `ln -s`. Перед `reload` конфиг проверяют: `sudo nginx -t`.
 - title: Сломать и не уронить
   text: |
     Допишите в конец конфига магазина лишнюю строку `}` и сделайте `reload`. Работает ли сайт? Потом уберите строку и снова сделайте `reload`.
@@ -48,3 +48,25 @@
     <head><meta charset="utf-8"><title>Магазин</title></head>
     ```
     `reload` отказал, но сайт работает на старом конфиге. В `systemctl status nginx` — `unexpected "}"`. `sed -i '$d'` удаляет последнюю строку файла.
+- title: Конфиг целиком
+  text: |
+    Покажите, какие файлы конфига прочитал Nginx и какие имена сайтов (`server_name`) в них заданы — одной командой с фильтром.
+  answer: |
+    Ответ:
+    ```bash
+    sudo nginx -T | grep -E "^# configuration file|server_name"
+    ```
+    Результат:
+    ```
+    nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+    nginx: configuration file /etc/nginx/nginx.conf test is successful
+    # configuration file /etc/nginx/nginx.conf:
+    	# server_names_hash_bucket_size 64;
+    	# server_name_in_redirect off;
+    # configuration file /etc/nginx/mime.types:
+    # configuration file /etc/nginx/sites-enabled/default:
+        server_name _;
+    # configuration file /etc/nginx/sites-enabled/shop:
+        server_name shop.example localhost;
+    ```
+    `nginx -T` проверяет конфиг и печатает все файлы так, как Nginx их собрал, — перед каждым строка `# configuration file`. Строки «syntax is ok» идут в stderr, поэтому `grep` их не отфильтровал. Строки с `#` внутри файлов — закомментированные настройки `nginx.conf`.
