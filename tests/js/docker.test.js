@@ -9,6 +9,7 @@ import { firstFailedRule, verifyTask } from '../../src/static/js/engines/linux/c
 import { lineNeedsDocker, taskNeedsDocker } from '../../src/static/js/engines/linux/docker-loader.js';
 import { humanDuration, humanSize, table } from '../../src/static/js/engines/docker/format.js';
 import '../../src/static/js/engines/docker/index.js';
+import '../../src/static/js/engines/nginx/index.js';   // учебный nginx — модуль грузится лениво, в тестах сразу
 
 function shell(setup = {}) {
   return new Shell(VirtualFS.fromSetup(setup), setup.cwd ? { cwd: setup.cwd } : {});

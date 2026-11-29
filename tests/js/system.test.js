@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { verifyTask } from '../../src/static/js/engines/linux/checker.js';
 import { VirtualFS } from '../../src/static/js/engines/linux/fs.js';
 import { Shell } from '../../src/static/js/engines/linux/shell.js';
+import '../../src/static/js/engines/nginx/index.js';   // учебный nginx — модуль грузится лениво, в тестах сразу
 
 function shell(setup = {}) {
   return new Shell(VirtualFS.fromSetup(setup), setup.cwd ? { cwd: setup.cwd } : {});
@@ -228,9 +229,10 @@ describe('задачи: правила service и process', () => {
 });
 
 describe('сеть: ss, curl через nginx, ping, ssh', () => {
+  // default_server уже у сайта default — второй такой же nginx не примет (как настоящий)
   const SITE = `server {
-    listen 80 default_server;
-    server_name _;
+    listen 80;
+    server_name localhost;
 
     location /static/ {
         alias /srv/shop/static/;

@@ -9,7 +9,7 @@ import { connectHooks, requestHooks } from '../linux/network.js';
 import { ruleHooks } from '../linux/checker.js';
 import { docker } from './cli.js';
 import { containerCommands, containerOfProc, startContainer, createContainer } from './containers.js';
-import { nginxAnswer } from './programs.js';
+import { nginxAnswer, nginxCommand } from './nginx.js';
 import { appAnswer } from './apps.js';
 import { TOOLS } from './tools.js';
 import { registryAnswer } from './registry.js';
@@ -28,6 +28,7 @@ if (!USERS.shop.groups.includes('docker')) USERS.shop.groups.push('docker');
 // --- программы, которые есть только внутри образов ---
 
 Object.assign(containerCommands, {
+  nginx: nginxCommand,
   python,
   python3: python,
   psql,

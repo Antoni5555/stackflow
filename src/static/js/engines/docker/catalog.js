@@ -1,6 +1,8 @@
 // Каталог учебного реестра (Docker Hub без сети): образы, их настройки и что внутри.
 // Размеры — как у настоящих образов в Docker 29 (containerd: DISK USAGE и CONTENT SIZE).
 
+import { APT } from '../linux/apt.js';
+
 /** ID образа (в containerd — digest списка манифестов): настоящий, если известен. */
 export const imageId = (image) => image.id ?? hexHash(`image:${image.ref}`);
 
@@ -91,6 +93,8 @@ const PY_ENV = [
   'PYTHON_SHA256=b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c',
 ];
 const NGINX_FILES = {
+  // типы файлов — те же, что у пакета Ubuntu (engines/linux/apt.js)
+  '/etc/nginx/mime.types': APT.nginx.files['/etc/nginx/mime.types'],
   '/usr/share/nginx/html/index.html': `<!DOCTYPE html>
 <html>
 <head>
@@ -201,7 +205,7 @@ const IMAGES = [
   },
   {
     ref: 'nginx:1.27', disk: '279MB', content: '72.2MB', layers: 7, created: '2025-04-16T17:07:33Z',
-    os: 'bookworm', program: 'nginx', commands: [...DEBIAN, 'curl'],
+    os: 'bookworm', program: 'nginx', commands: [...DEBIAN, 'curl', 'nginx'],
     config: {
       Entrypoint: ['/docker-entrypoint.sh'], Cmd: ['nginx', '-g', 'daemon off;'], Env: NGINX_ENV(true),
       ExposedPorts: ['80/tcp'], StopSignal: 'SIGQUIT', WorkingDir: '/',
@@ -211,7 +215,7 @@ const IMAGES = [
   },
   {
     ref: 'nginx:1.27-alpine', id: '65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10', disk: '74.5MB', content: '21.9MB', layers: 8, created: '2025-04-16T14:50:31Z',
-    os: 'alpine', program: 'nginx', commands: [...ALPINE, 'curl'],
+    os: 'alpine', program: 'nginx', commands: [...ALPINE, 'curl', 'nginx'],
     config: {
       Entrypoint: ['/docker-entrypoint.sh'], Cmd: ['nginx', '-g', 'daemon off;'], Env: NGINX_ENV(false),
       ExposedPorts: ['80/tcp'], StopSignal: 'SIGQUIT', WorkingDir: '/',

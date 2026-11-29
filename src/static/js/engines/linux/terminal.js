@@ -4,6 +4,7 @@
 
 import { CodeEditor } from '../../editor.js';
 import { lineNeedsDocker, loadDocker } from './docker-loader.js';
+import { lineNeedsNginx, loadNginx } from './nginx-loader.js';
 
 const MAX_LINES = 500;          // старые строки вывода убираем, чтобы страница не тяжелела
 
@@ -65,12 +66,14 @@ export class Terminal {
     this.body.scrollTop = this.body.scrollHeight;
   }
 
-  /** Строка из поля ввода: если нужна, сначала догружается учебный Docker. */
+  /** Строка из поля ввода: если нужны, сначала догружаются учебный Docker и nginx. */
   async submit(line) {
-    if (lineNeedsDocker(line)) {
+    const docker = lineNeedsDocker(line);
+    const nginx = lineNeedsNginx(line, this.shell.machine?.hostFs ?? this.shell.fs);
+    if (docker || nginx) {
       this.input.disabled = true;
       try {
-        await loadDocker();
+        await Promise.all([docker && loadDocker(), nginx && loadNginx()]);
       } finally {
         this.input.disabled = false;
         this.input.focus();

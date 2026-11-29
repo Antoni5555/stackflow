@@ -18,6 +18,11 @@ export function parseNow(text) {
   return Date.UTC(y, mo - 1, d, h, mi, s) - MSK_OFFSET;
 }
 
+/** Сдвинуть часы вперёд на ms — ожидание медленного ответа (curl ждёт, время идёт). */
+export function advanceClock(ms) {
+  shift += ms;
+}
+
 /** Поставить часы: start — строка setup.now или null (настоящее время). */
 export function setClock(start) {
   const ms = start == null ? null : parseNow(start);

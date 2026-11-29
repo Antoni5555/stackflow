@@ -2,6 +2,7 @@
 // Файлы, папка и история сохраняются в браузере; «Начать заново» — сервер по умолчанию.
 
 import { loadDocker } from '../engines/linux/docker-loader.js';
+import { loadNginx } from '../engines/linux/nginx-loader.js';
 import { VirtualFS } from '../engines/linux/fs.js';
 import { Shell } from '../engines/linux/shell.js';
 import { linuxWorkspace } from '../linux-workspace.js';
@@ -36,6 +37,8 @@ function save(shell) {
 
 // в сохранённом сервере есть контейнеры — учебный Docker нужен сразу (curl на их порты)
 if (drafts.get(STORAGE_KEY)?.includes('"docker":')) await loadDocker();
+// на сохранённом сервере стоит nginx — учебный nginx нужен до первой команды (curl, systemctl)
+if (drafts.get(STORAGE_KEY)?.includes('nginx')) await loadNginx();
 
 let fresh = false;
 const workspace = linuxWorkspace(root, {

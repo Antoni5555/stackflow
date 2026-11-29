@@ -13,11 +13,14 @@ export const APT = {
     files: {
       '/usr/sbin/nginx': null,
       '/usr/lib/systemd/system/nginx.service': '[Unit]\nDescription=A high performance web server and a reverse proxy server\nDocumentation=man:nginx(8)\nAfter=network-online.target remote-fs.target nss-lookup.target\nWants=network-online.target\n\n[Service]\nType=forking\nPIDFile=/run/nginx.pid\nExecStartPre=/usr/sbin/nginx -t -q -g \'daemon on; master_process on;\'\nExecStart=/usr/sbin/nginx -g \'daemon on; master_process on;\'\nExecReload=/usr/sbin/nginx -g \'daemon on; master_process on;\' -s reload\nExecStop=-/sbin/start-stop-daemon --quiet --stop --retry QUIT/5 --pidfile /run/nginx.pid\nTimeoutStopSec=5\nKillMode=mixed\n\n[Install]\nWantedBy=multi-user.target\n',
-      '/etc/nginx/nginx.conf': 'user www-data;\nworker_processes auto;\n\nhttp {\n    include /etc/nginx/sites-enabled/*;\n}\n',
+      '/etc/nginx/nginx.conf': 'user www-data;\nworker_processes auto;\npid /run/nginx.pid;\nerror_log /var/log/nginx/error.log;\ninclude /etc/nginx/modules-enabled/*.conf;\n\nevents {\n\tworker_connections 768;\n\t# multi_accept on;\n}\n\nhttp {\n\n\t##\n\t# Basic Settings\n\t##\n\n\tsendfile on;\n\ttcp_nopush on;\n\ttypes_hash_max_size 2048;\n\t# server_tokens off;\n\n\t# server_names_hash_bucket_size 64;\n\t# server_name_in_redirect off;\n\n\tinclude /etc/nginx/mime.types;\n\tdefault_type application/octet-stream;\n\n\t##\n\t# SSL Settings\n\t##\n\n\tssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3; # Dropping SSLv3, ref: POODLE\n\tssl_prefer_server_ciphers on;\n\n\t##\n\t# Logging Settings\n\t##\n\n\taccess_log /var/log/nginx/access.log;\n\n\t##\n\t# Gzip Settings\n\t##\n\n\tgzip on;\n\n\t# gzip_vary on;\n\t# gzip_proxied any;\n\t# gzip_comp_level 6;\n\t# gzip_buffers 16 8k;\n\t# gzip_http_version 1.1;\n\t# gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;\n\n\t##\n\t# Virtual Host Configs\n\t##\n\n\tinclude /etc/nginx/conf.d/*.conf;\n\tinclude /etc/nginx/sites-enabled/*;\n}\n\n\n#mail {\n#\t# See sample authentication script at:\n#\t# http://wiki.nginx.org/ImapAuthenticateWithApachePhpScript\n#\n#\t# auth_http localhost/auth.php;\n#\t# pop3_capabilities \"TOP\" \"USER\";\n#\t# imap_capabilities \"IMAP4rev1\" \"UIDPLUS\";\n#\n#\tserver {\n#\t\tlisten     localhost:110;\n#\t\tprotocol   pop3;\n#\t\tproxy      on;\n#\t}\n#\n#\tserver {\n#\t\tlisten     localhost:143;\n#\t\tprotocol   imap;\n#\t\tproxy      on;\n#\t}\n#}\n',
+      '/etc/nginx/mime.types': '\ntypes {\n    text/html                                        html htm shtml;\n    text/css                                         css;\n    text/xml                                         xml;\n    image/gif                                        gif;\n    image/jpeg                                       jpeg jpg;\n    application/javascript                           js;\n    application/atom+xml                             atom;\n    application/rss+xml                              rss;\n\n    text/plain                                       txt;\n\n    image/avif                                       avif;\n    image/png                                        png;\n    image/svg+xml                                    svg svgz;\n    image/webp                                       webp;\n    image/x-icon                                     ico;\n\n    font/woff                                        woff;\n    font/woff2                                       woff2;\n\n    application/json                                 json;\n    application/pdf                                  pdf;\n    application/zip                                  zip;\n    application/gzip                                 gz;\n    application/x-tar                                tar;\n    application/octet-stream                         bin exe dll;\n    application/wasm                                 wasm;\n\n    audio/mpeg                                       mp3;\n    video/mp4                                        mp4;\n    video/webm                                       webm;\n}\n',
+      '/etc/nginx/proxy_params': 'proxy_set_header Host $http_host;\nproxy_set_header X-Real-IP $remote_addr;\nproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\nproxy_set_header X-Forwarded-Proto $scheme;\n',
       '/etc/nginx/sites-available/default': 'server {\n    listen 80 default_server;\n    listen [::]:80 default_server;\n\n    root /var/www/html;\n    index index.html index.htm index.nginx-debian.html;\n\n    server_name _;\n\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\n',
       '/var/www/html/index.nginx-debian.html': '<!DOCTYPE html>\n<html>\n<head>\n<title>Welcome to nginx!</title>\n<style>\nhtml { color-scheme: light dark; }\nbody { width: 35em; margin: 0 auto;\nfont-family: Tahoma, Verdana, Arial, sans-serif; }\n</style>\n</head>\n<body>\n<h1>Welcome to nginx!</h1>\n<p>If you see this page, the nginx web server is successfully installed and\nworking. Further configuration is required.</p>\n\n<p>For online documentation and support please refer to\n<a href=\"http://nginx.org/\">nginx.org</a>.<br/>\nCommercial support is available at\n<a href=\"http://nginx.com/\">nginx.com</a>.</p>\n\n<p><em>Thank you for using nginx.</em></p>\n</body>\n</html>\n',
     },
     links: { '/etc/nginx/sites-enabled/default': '/etc/nginx/sites-available/default' },
+    dirs: ['/etc/nginx/conf.d', '/etc/nginx/modules-enabled', '/etc/nginx/snippets', '/var/log/nginx'],
   },
   git: { version: '1:2.43.0-1ubuntu7.1', files: { '/usr/bin/git': null } },
   curl: { version: '8.5.0-2ubuntu10.5', files: { '/usr/bin/curl': null } },
@@ -92,6 +95,7 @@ build-essential, tree, htop, curl, git.`,
       for (const name of names) {
         const pkg = APT[name];
         const paths = [...Object.keys(pkg.files), ...Object.keys(pkg.links ?? {})];
+        const emptyDirs = (pkg.dirs ?? []).filter(isConfig).map((dir) => `${dir}/-`);
         const configs = paths.filter(isConfig);
         const leftConfigs = configs.some((path) => ctx.fs.exists(path, { follow: false }));
         if (!list.includes(name) && !(purge && leftConfigs)) {
@@ -108,7 +112,7 @@ build-essential, tree, htop, curl, git.`,
           out += `Removing ${name} (${pkg.version}) ...\n`;
         }
         if (purge && configs.length) {
-          removeEmptyDirs(ctx.fs, configs);
+          removeEmptyDirs(ctx.fs, [...configs, ...emptyDirs]);
           out += `Purging configuration files for ${name} (${pkg.version}) ...\n`;
         }
       }
@@ -135,6 +139,7 @@ build-essential, tree, htop, curl, git.`,
         ctx.fs.mkdir(path.slice(0, path.lastIndexOf('/')), { parents: true });
         if (!ctx.fs.exists(path, { follow: false })) ctx.fs.symlink(target, path);
       }
+      for (const dir of pkg.dirs ?? []) ctx.fs.mkdir(dir, { parents: true });
       list.push(name);
       out += `Setting up ${name} (${pkg.version}) ...\n`;
       for (const hook of installHooks) hook(ctx.fs, name, 'install');

@@ -7,6 +7,7 @@
 import { mskDate, now } from './clock.js';
 import { APT, installHooks } from './apt.js';
 import { FsError, USERS, VirtualFS, basename, dirname } from './fs.js';
+import { nginxEngine } from './nginx-engine.js';
 
 const ok = (out = '') => ({ out, err: '', code: 0 });
 const fail = (err, code = 1) => ({ out: '', err, code });
@@ -30,7 +31,6 @@ const PACKAGED = {
       { user: 'www-data', comm: 'nginx', cmd: 'nginx: worker process', worker: true },
       { user: 'www-data', comm: 'nginx', cmd: 'nginx: worker process', worker: true },
     ],
-    check: checkNginx,
   },
   postgresql: {
     pkg: 'postgresql',
@@ -181,33 +181,6 @@ function customSpec(service) {
 
 const description = (service) => (service.packaged ? service.packaged.description : customSpec(service).description);
 
-/** Проверка nginx: nginx.conf и подключённые сайты — есть и скобки сходятся. */
-function checkNginx(fs) {
-  const files = ['/etc/nginx/nginx.conf'];
-  for (const dir of ['/etc/nginx/sites-enabled', '/etc/nginx/conf.d']) {
-    try {
-      for (const [entry] of fs.as('root', () => fs.list(dir))) files.push(`${dir}/${entry}`);
-    } catch (e) {
-      if (!(e instanceof FsError)) throw e;
-    }
-  }
-  for (const path of files) {
-    const text = readFile(fs, path);
-    if (text === null) return `[emerg] open() "${path}" failed (2: No such file or directory)`;
-    let depth = 0;
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      for (const ch of lines[i].replace(/#.*/, '')) {
-        if (ch === '{') depth += 1;
-        if (ch === '}') depth -= 1;
-        if (depth < 0) return `[emerg] unexpected "}" in ${path}:${i + 1}`;
-      }
-    }
-    if (depth > 0) return `[emerg] unexpected end of file, expecting "}" in ${path}:${lines.length}`;
-  }
-  return null;
-}
-
 /** Процессы своего unit: gunicorn — главный и рабочие (--workers N), остальное — один процесс. */
 function customProcesses(spec) {
   const comm = basename(spec.program);
@@ -271,72 +244,63 @@ function portProblem(state, service, processes, time) {
   return null;
 }
 
-// --- конфиги nginx ---
+// --- nginx: проверка конфигов и снимок — учебный nginx (engines/nginx, грузится лениво) ---
 
-/** Текст конфига nginx → дерево {name, args, children}. Комментарии — до конца строки. */
-function parseNginx(text) {
-  const tokens = text.replace(/#.*$/gm, '').match(/"[^"]*"|'[^']*'|[{};]|[^\s{};]+/g) ?? [];
-  const root = { children: [] };
-  const stack = [root];
-  let words = [];
-  for (const token of tokens) {
-    if (token === ';') {
-      if (words.length) stack.at(-1).children.push({ name: words[0], args: words.slice(1) });
-      words = [];
-    } else if (token === '{') {
-      const block = { name: words[0], args: words.slice(1), children: [] };
-      stack.at(-1).children.push(block);
-      stack.push(block);
-      words = [];
-    } else if (token === '}') {
-      if (stack.length > 1) stack.pop();
-      words = [];
-    } else {
-      words.push(token.replace(/^["']|["']$/g, ''));
-    }
+/**
+ * Запуск nginx глазами systemd: ExecStartPre (nginx -t -q) и ExecStart печатают
+ * предупреждения, ошибка конфига — [emerg] и «test failed». → {ok, model}.
+ */
+function nginxStartCheck(fs, state, unit, time) {
+  const engine = nginxEngine();
+  const result = engine.check(fs);
+  const pre = state.nextPid;
+  state.nextPid += 1;
+  const line = (pid, text) => log(state, unit, text, { source: `nginx[${pid}]`, time });
+  for (const text of result.warnings) line(pre, engine.stamp('warn', pre, text, time));
+  if (!result.ok) {
+    line(pre, engine.stamp('emerg', pre, result.error.message, time));
+    line(pre, 'nginx: configuration file /etc/nginx/nginx.conf test failed');
+    Object.assign(systemState(fs).services.nginx ??= {}, { failedPid: pre, failedExec: "ExecStartPre=/usr/sbin/nginx -t -q -g daemon on; master_process on;" });
+    return { ok: false };
   }
-  return root.children;
+  delete (systemState(fs).services.nginx ?? {}).failedExec;
+  const start = state.nextPid;
+  state.nextPid += 1;
+  for (const text of result.warnings) line(start, engine.stamp('warn', start, text, time));
+  return { ok: true, model: result.model };
 }
 
-const directive = (block, name) => block.children?.find((item) => item.name === name)?.args;
-
-/** Сайты nginx (sites-enabled, conf.d): порты, root, index, location с proxy_pass/alias. */
-export function nginxServers(fs) {
-  const files = [];
-  for (const dir of ['/etc/nginx/conf.d', '/etc/nginx/sites-enabled']) {
-    try {
-      for (const [entry] of fs.as('root', () => fs.list(dir))) files.push(`${dir}/${entry}`);
-    } catch (e) {
-      if (!(e instanceof FsError)) throw e;
-    }
-  }
-  const servers = [];
-  for (const path of files) {
-    const text = readFile(fs, path);
-    if (text === null) continue;
-    for (const block of parseNginx(text).filter((item) => item.name === 'server')) {
-      const listen = block.children.filter((item) => item.name === 'listen').map((item) => {
-        const { host, port } = parseAddress(item.args[0]);
-        return `${host}:${port}`;
-      });
-      servers.push({
-        file: path,
-        listen: listen.length ? listen : ['0.0.0.0:80'],
-        isDefault: block.children.some((item) => item.name === 'listen' && item.args.includes('default_server')),
-        names: directive(block, 'server_name') ?? [],
-        root: directive(block, 'root')?.[0] ?? '/usr/share/nginx/html',
-        index: directive(block, 'index') ?? ['index.html', 'index.htm'],
-        locations: block.children.filter((item) => item.name === 'location').map((item) => ({
-          path: item.args.at(-1),
-          proxy: directive(item, 'proxy_pass')?.[0] ?? null,
-          alias: directive(item, 'alias')?.[0] ?? null,
-          root: directive(item, 'root')?.[0] ?? null,
-        })),
-      });
-    }
-  }
-  return servers;
+/** Новый конфиг у работающего nginx: снимок, порты, новые рабочие. */
+function applyNginx(state, master, model) {
+  respawnWorkers(state, 'nginx');
+  master.nginx = model;
+  master.listen = nginxEngine().listenOf(model);
 }
+
+/** Для учебного nginx (engines/nginx): сервис без systemctl — nginx -s, запуск nginx. */
+export const nginxService = {
+  master: (fs) => procsOf(systemState(fs), 'nginx').find((proc) => proc.main) ?? null,
+  nextPid(fs) {
+    const state = systemState(fs);
+    const pid = state.nextPid;
+    state.nextPid += 1;
+    return pid;
+  },
+  reload(fs, model) {
+    const master = nginxService.master(fs);
+    if (master) applyNginx(systemState(fs), master, model);
+  },
+  stop(fs) {
+    const service = findService(fs, 'nginx');
+    if (!service) return;
+    stopService(fs, service, { quiet: true });
+    log(systemState(fs), 'nginx.service', 'nginx.service: Deactivated successfully.');
+  },
+  start(fs) {
+    const service = findService(fs, 'nginx');
+    return service ? startService(fs, service) : { ok: false };
+  },
+};
 
 /** Почему свой сервис не запустится: [строки журнала, статус] или null. */
 function customFailure(fs, service, spec) {
@@ -390,6 +354,36 @@ function gunicornBoot(state, unit, master, workers, time) {
   return source;
 }
 
+/**
+ * Gunicorn: воркер не ответил за --timeout — главный убивает его и запускает новый.
+ * Журнал как у Gunicorn 23 (клиенту воркер успевает отдать 500 — это делает network.js).
+ */
+export function gunicornWorkerTimeout(fs, master, path, time = now()) {
+  const state = systemState(fs);
+  const worker = master.unit ? procsOf(state, master.unit).find((proc) => proc.worker) : null;
+  if (!worker) return;
+  const unit = `${master.unit}.service`;
+  const site = `${dirname(dirname(master.cmd.split(' ')[0]))}/lib/python3.12/site-packages/gunicorn`;
+  const line = (pid, text) => log(state, unit, text, { source: `gunicorn[${pid}]`, time });
+  line(master.pid, `${gunicornTime(time)} [${master.pid}] [CRITICAL] WORKER TIMEOUT (pid:${worker.pid})`);
+  line(worker.pid, `${gunicornTime(time)} [${worker.pid}] [ERROR] Error handling request ${path}`);
+  for (const text of [
+    'Traceback (most recent call last):',
+    `  File "${site}/workers/sync.py", line 134, in handle`,
+    '    self.handle_request(listener, req, client, addr)',
+    `  File "${site}/workers/sync.py", line 177, in handle_request`,
+    '    respiter = self.wsgi(environ, resp.start_response)',
+    `  File "${site}/workers/base.py", line 204, in handle_abort`,
+    '    sys.exit(1)',
+    'SystemExit: 1',
+  ]) line(worker.pid, text);
+  line(worker.pid, `${gunicornTime(time)} [${worker.pid}] [INFO] Worker exiting (pid: ${worker.pid})`);
+  state.procs = state.procs.filter((proc) => proc !== worker);
+  const { pid, started, ...rest } = worker;
+  const fresh = spawn(state, rest);
+  line(fresh.pid, `${gunicornTime(time)} [${fresh.pid}] [INFO] Booting worker with pid: ${fresh.pid}`);
+}
+
 /** Запустить сервис → {ok: true} или {ok: false, status}. Пишет в журнал, как systemd. */
 function startService(fs, service, time = now()) {
   const state = systemState(fs);
@@ -400,11 +394,12 @@ function startService(fs, service, time = now()) {
   log(state, unit, `Starting ${unit} - ${desc}...`, { time });
   let problem = null;
   let processes;
+  let nginxModel = null;
   if (service.packaged) {
-    const error = service.packaged.check?.(fs);
-    if (error) {
-      log(state, unit, `nginx: ${error}`, { source: 'nginx[' + state.nextPid + ']', time });
-      problem = [[`${unit}: Control process exited, code=exited, status=1/FAILURE`], '1/FAILURE'];
+    if (service.name === 'nginx') {
+      const checked = nginxStartCheck(fs, state, unit, time);
+      if (!checked.ok) problem = [[`${unit}: Control process exited, code=exited, status=1/FAILURE`], '1/FAILURE'];
+      nginxModel = checked.model;
     }
     processes = service.packaged.processes();
   } else {
@@ -420,8 +415,8 @@ function startService(fs, service, time = now()) {
   // nginx слушает порты из своих конфигов — снимок на момент запуска (как настоящий)
   if (service.name === 'nginx' && !problem) {
     const nginx = processes.find((proc) => proc.main);
-    nginx.nginx = nginxServers(fs);
-    nginx.listen = [...new Set(nginx.nginx.flatMap((server) => server.listen))];
+    nginx.nginx = nginxModel;
+    nginx.listen = nginxEngine().listenOf(nginxModel);
   }
   if (!problem) problem = portProblem(state, service, processes, time);
   if (problem) {
@@ -510,7 +505,7 @@ function status(fs, service) {
   }
   rows.push(`     Active: ${line}`);
   if (!active && record.failed && record.status) {
-    rows.push(`    Process: ${record.failedPid} ExecStart=${service.custom ? customSpec(service).exec : service.path} (code=exited, status=${record.status})`);
+    rows.push(`    Process: ${record.failedPid} ${record.failedExec ?? `ExecStart=${service.custom ? customSpec(service).exec : service.path}`} (code=exited, status=${record.status})`);
   }
   if (active) {
     const main = procs.find((proc) => proc.main) ?? procs[0];
@@ -631,21 +626,25 @@ export const systemctl = {
           err += `${unit} is not active, cannot reload.\n`;
           code = 1;
         } else {
-          const problem = service.packaged?.check?.(fs);
           log(state, unit, `Reloading ${unit} - ${description(service)}...`);
-          if (problem) {
-            log(state, unit, `nginx: ${problem}`, { source: `nginx[${state.nextPid}]` });
+          // ExecReload: nginx -s reload — сначала читает конфиги; ошибка — [emerg], старый конфиг остаётся
+          const checked = service.name === 'nginx' ? nginxEngine().check(fs) : { ok: true };
+          const pid = state.nextPid;
+          if (service.name === 'nginx') {
+            state.nextPid += 1;
+            const engine = nginxEngine();
+            for (const text of checked.warnings) log(state, unit, engine.stamp('warn', pid, text), { source: `nginx[${pid}]` });
+            log(state, unit, checked.ok ? engine.stamp('notice', pid, 'signal process started') : engine.stamp('emerg', pid, checked.error.message), { source: `nginx[${pid}]` });
+          }
+          if (!checked.ok) {
             log(state, unit, `${unit}: Control process exited, code=exited, status=1/FAILURE`);
             log(state, unit, `Reload failed for ${unit} - ${description(service)}.`);
             err += `Job for ${unit} failed.\nSee "systemctl status ${unit}" and "journalctl -xeu ${unit}" for details.\n`;
             code = 1;
           } else {
-            respawnWorkers(state, service.name);
             const master = procsOf(state, service.name).find((proc) => proc.main);
-            if (service.name === 'nginx' && master) {
-              master.nginx = nginxServers(fs);
-              master.listen = [...new Set(master.nginx.flatMap((server) => server.listen))];
-            }
+            if (service.name === 'nginx' && master) applyNginx(state, master, checked.model);
+            else respawnWorkers(state, service.name);
             log(state, unit, `Reloaded ${unit} - ${description(service)}.`);
           }
         }
@@ -803,6 +802,18 @@ function signalProcess(fs, proc, signal, prefix) {
     return '';
   }
   // главный процесс сервиса
+  if (signal === 1 && proc.comm === 'nginx') {
+    // HUP главному nginx — перечитать конфиги; ошибка — в error.log, работает старый конфиг
+    const checked = nginxEngine().check(fs);
+    if (checked.ok) applyNginx(state, proc, checked.model);
+    else {
+      fs.as('root', () => {
+        fs.mkdirAs('/var/log/nginx', 'root');
+        fs.writeFile('/var/log/nginx/error.log', `${nginxEngine().stamp('emerg', proc.pid, checked.error.message)}\n`, { append: true });
+      });
+    }
+    return '';
+  }
   if (signal === 1 && (service.packaged || proc.comm === 'gunicorn')) {
     const workers = respawnWorkers(state, proc.unit);
     if (proc.comm === 'gunicorn') {
@@ -1028,6 +1039,7 @@ function installFiles(fs, pkg) {
       fs.mkdirAs(dirname(path), 'root');
       fs.symlink(target, path);
     }
+    for (const dir of pkg?.dirs ?? []) fs.mkdirAs(dir, 'root');
   });
 }
 

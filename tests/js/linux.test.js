@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 
 import { VirtualFS } from '../../src/static/js/engines/linux/fs.js';
 import { Shell } from '../../src/static/js/engines/linux/shell.js';
+import '../../src/static/js/engines/nginx/index.js';   // учебный nginx — модуль грузится лениво, в тестах сразу
 
 /** Оболочка над setup задачи; cwd — из setup или домашняя папка. */
 function shell(setup = {}) {

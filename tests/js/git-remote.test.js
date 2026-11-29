@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 
 import { gitShellFromSetup } from '../../src/static/js/engines/git/index.js';
 import { repoAt } from '../../src/static/js/engines/git/repo.js';
+import '../../src/static/js/engines/nginx/index.js';   // apt install nginx запускает сервис — нужен учебный nginx
 
 const ROOT = '/home/shop/shop';
 const URL = 'git@github.com:shop/shop.git';

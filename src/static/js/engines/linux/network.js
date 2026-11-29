@@ -1,19 +1,20 @@
 // Учебная сеть Linux-симулятора: ss, curl, ping, hostname; ssh и scp — только теория.
 // Сервер без выхода в интернет: отвечает только он сам (localhost, 127.0.0.1, server).
-// Кто слушает порт — процессы из engines/linux/system.js (поле listen). curl к nginx
-// идёт по его конфигам: proxy_pass — к gunicorn (не запущен — 502), иначе файлы из
-// root/alias с правами www-data (403, 404); каждый запрос — строка в access.log.
+// Кто слушает порт — процессы из engines/linux/system.js (поле listen). Ответ nginx —
+// учебный nginx (engines/nginx, грузится лениво): конфиги, location, proxy_pass, журналы.
+// Приложение Django (gunicorn, runserver) отвечает само: /, /health/, /admin, /slow/.
 
-import { mskDate, now } from './clock.js';
+import { advanceClock, now } from './clock.js';
 import { FsError, normalize } from './fs.js';
-import { parseAddress, systemState } from './system.js';
+import { nginxEngine } from './nginx-engine.js';
+import { gunicornWorkerTimeout, parseAddress, systemState } from './system.js';
 
 const ok = (out = '') => ({ out, err: '', code: 0 });
 const fail = (err, code = 1) => ({ out: '', err, code });
 
 const HOST = 'server';
 const SERVER_IP = '10.0.0.5';
-const LOCAL = new Map([
+export const LOCAL = new Map([
   ['localhost', '127.0.0.1'], ['127.0.0.1', '127.0.0.1'], ['0.0.0.0', '127.0.0.1'],
   [HOST, SERVER_IP], [SERVER_IP, SERVER_IP], ['[::1]', '::1'], ['::1', '::1'],
 ]);
@@ -87,26 +88,25 @@ export const ss = {
 // --- HTTP: кто ответит ---
 
 /** Процесс, который слушает адрес (TCP host:port или unix-сокет), или null. */
-function listenerFor(state, target) {
+export function listenerFor(state, target) {
   return state.procs.find((proc) => (proc.listen ?? []).some((address) => {
     const own = parseAddress(address);
     if (target.unix || own.unix) return own.unix === target.unix;
     if (own.port !== target.port) return false;
     const v6 = target.ip === '::1';
     if (own.host === '[::]') return v6 || own.port === 22;
-    if (v6) return false;
+    if (v6) return own.host === '[::1]';
     return own.host === '0.0.0.0' || own.host === target.ip;
   })) ?? null;
 }
 
-const STATUS_TEXT = { 200: 'OK', 301: 'Moved Permanently', 302: 'Found', 403: 'Forbidden', 404: 'Not Found', 502: 'Bad Gateway' };
-
-function nginxPage(code) {
-  const title = `${code} ${STATUS_TEXT[code]}`;
-  return `<html>\n<head><title>${title}</title></head>\n<body>\n<center><h1>${title}</h1></center>\n<hr><center>${NGINX}</center>\n</body>\n</html>\n`;
-}
+const STATUS_TEXT = {
+  200: 'OK', 301: 'Moved Permanently', 302: 'Found', 403: 'Forbidden', 404: 'Not Found',
+  500: 'Internal Server Error', 502: 'Bad Gateway',
+};
 
 const httpDate = () => new Date(now()).toUTCString();
+const utf8 = (text) => new TextEncoder().encode(text).length;
 
 /** Ответ Django-приложения (gunicorn или runserver). */
 export function appResponse(proc, path) {
@@ -116,102 +116,46 @@ export function appResponse(proc, path) {
     code, body: '',
     headers: [['Server', server], ['Date', httpDate()], ['Content-Type', 'text/html; charset=utf-8'], ['Location', location], ['Content-Length', '0']],
   });
+  const [route, query = ''] = path.split(/\?(.*)/s);
   // APPEND_SLASH: /admin → /admin/; админка без входа — на страницу входа
-  if (path === '/admin') return redirect(301, '/admin/');
-  if (path === '/admin/') return redirect(302, '/admin/login/?next=/admin/');
-  if (path.startsWith('/admin/login/')) {
+  if (route === '/admin') return redirect(301, '/admin/');
+  if (route === '/admin/') return redirect(302, '/admin/login/?next=/admin/');
+  if (route.startsWith('/admin/login/')) {
     const body = '<!DOCTYPE html>\n<html lang="ru">\n<head><title>Войти | Административный сайт Django</title></head>\n<body><h1>Администрирование Django</h1></body>\n</html>\n';
-    return { code: 200, headers: headers('text/html; charset=utf-8', new TextEncoder().encode(body).length), body };
+    return { code: 200, headers: headers('text/html; charset=utf-8', utf8(body)), body };
   }
-  if (path === '/health/') {
+  if (route === '/health/') {
     const body = '{"status": "ok"}';
     return { code: 200, headers: headers('application/json', body.length), body };
   }
-  if (path === '/') {
+  // медленный отчёт: «думает» seconds секунд (по умолчанию 40) — для таймаутов nginx и gunicorn
+  if (route === '/slow/') {
+    const seconds = Number(new URLSearchParams(query).get('seconds')) || 40;
+    const body = `{"report": "ready", "seconds": ${seconds}}`;
+    return { code: 200, headers: headers('application/json', body.length), body, delay: seconds * 1000 };
+  }
+  if (route === '/') {
     const body = '<!doctype html>\n<html lang="ru">\n<head><meta charset="utf-8"><title>Магазин</title></head>\n<body><h1>Магазин</h1></body>\n</html>\n';
-    return { code: 200, headers: headers('text/html; charset=utf-8', new TextEncoder().encode(body).length), body };
+    return { code: 200, headers: headers('text/html; charset=utf-8', utf8(body)), body };
   }
   // Django без DEBUG: статику не раздаёт (это работа nginx), чужие адреса — 404
   const body = '\n<!doctype html>\n<html lang="en">\n<head>\n  <title>Not Found</title>\n</head>\n<body>\n  <h1>Not Found</h1><p>The requested resource was not found on this server.</p>\n</body>\n</html>\n';
   return { code: 404, headers: headers('text/html; charset=utf-8', body.length), body };
 }
 
-function nginxLog(fs, file, line) {
-  fs.as('root', () => {
-    fs.mkdirAs('/var/log/nginx', 'root');
-    fs.writeFile(`/var/log/nginx/${file}`, `${line}\n`, { append: true });
-  });
-}
+const GUNICORN_500 = '<html>\n  <head>\n    <title>Internal Server Error</title>\n  </head>\n  <body>\n    <h1><p>Internal Server Error</p></h1>\n    \n  </body>\n</html>\n';
 
-function logTime(withZone) {
-  const d = mskDate(now());
-  if (!withZone) return `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${pad(d.getUTCDate())}/${months[d.getUTCMonth()]}/${d.getUTCFullYear()}:${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} +0300`;
-}
-
-/** Ответ nginx по снимку его конфигов (master.nginx). */
-function nginxResponse(fs, state, master, request) {
-  const servers = (master.nginx ?? []).filter((server) => server.listen.some((address) => parseAddress(address).port === request.port));
-  // как nginx: совпадение server_name важнее default_server, без совпадений — default_server
-  // (если его нет — первый сайт на этом порту); Host — без порта
-  const host = request.hostHeader ?? request.host;
-  const server = servers.find((item) => (item.names ?? []).includes(host))
-    ?? servers.find((item) => item.isDefault) ?? servers[0];
-  const worker = state.procs.find((proc) => proc.unit === 'nginx' && proc.worker) ?? master;
-  const errorLog = (text) => nginxLog(fs, 'error.log', `${logTime(false)} [error] ${worker.pid}#${worker.pid}: *1 ${text}, client: 127.0.0.1, server: ${server?.names?.[0] || '_'}, request: "${request.method} ${request.path} HTTP/1.1", host: "${request.host}"`);
-  let response;
-  if (!server) {
-    response = { code: 404, body: nginxPage(404) };
-  } else {
-    const location = server.locations
-      .filter((item) => request.path.startsWith(item.path))
-      .sort((a, b) => b.path.length - a.path.length)[0];
-    if (location?.proxy) {
-      const upstream = location.proxy.replace(/^http:\/\//, '').replace(/\/$/, '');
-      const target = upstream.startsWith('unix:')
-        ? { unix: upstream.slice(5).replace(/:$/, '') }
-        : { ip: LOCAL.get(parseAddress(upstream).host) ?? parseAddress(upstream).host, port: parseAddress(upstream).port };
-      const app = listenerFor(state, target);
-      if (!app) {
-        const why = target.unix
-          ? `connect() to unix:${target.unix} failed (2: No such file or directory)`
-          : 'connect() failed (111: Connection refused)';
-        errorLog(`${why} while connecting to upstream, upstream: "${location.proxy.replace(/\/$/, '')}${request.path}"`);
-        response = { code: 502, body: nginxPage(502) };
-      } else {
-        const answer = appResponse(app, request.path);
-        response = { code: answer.code, body: answer.body, type: answer.headers.find(([name]) => name === 'Content-Type')?.[1], location: answer.headers.find(([name]) => name === 'Location')?.[1] };
-      }
-    } else {
-      // файлы: alias заменяет путь location, root — дописывается спереди
-      let file;
-      if (location?.alias) file = normalize(location.alias + request.path.slice(location.path.length));
-      else file = normalize((location?.root ?? server.root) + request.path);
-      if (request.path.endsWith('/')) {
-        const index = server.index.map((name) => normalize(name, file))
-          .find((path) => fs.as('root', () => fs.exists(path)));
-        file = index ?? normalize(server.index[0], file);
-      }
-      try {
-        const body = fs.as('www-data', () => fs.readFile(file));
-        response = { code: 200, body, type: file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream' };
-      } catch (e) {
-        if (!(e instanceof FsError)) throw e;
-        const denied = e.code === 'EACCES';
-        errorLog(`open() "${file}" failed (${denied ? '13: Permission denied' : '2: No such file or directory'})`);
-        response = { code: denied ? 403 : 404, body: nginxPage(denied ? 403 : 404) };
-      }
-    }
-  }
-  const bytes = new TextEncoder().encode(response.body).length;
-  nginxLog(fs, 'access.log', `127.0.0.1 - - [${logTime(true)}] "${request.method} ${request.path} HTTP/1.1" ${response.code} ${request.method === 'HEAD' ? 0 : bytes} "-" "curl/8.5.0"`);
-  const headers = [
-    ['Server', NGINX], ['Date', httpDate()], ['Content-Type', response.type ?? 'text/html'],
-    ['Content-Length', String(bytes)], ['Connection', 'keep-alive'],
-    ...(response.location ? [['Location', response.location]] : []),
-  ];
-  return { code: response.code, headers, body: response.body };
+/** Приложение с учётом времени: gunicorn убивает воркер дольше --timeout (Gunicorn 23 — ответ 500). */
+function appAnswer(fs, proc, path) {
+  const answer = appResponse(proc, path);
+  if (!answer.delay || proc.comm !== 'gunicorn') return answer;
+  const timeout = Number(/(?:--timeout|-t)[=\s]+(\d+)/.exec(proc.cmd)?.[1] ?? 30) * 1000;
+  if (answer.delay <= timeout) return answer;
+  gunicornWorkerTimeout(fs, proc, path.split('?')[0], now() + timeout);
+  return {
+    code: 500, delay: timeout, body: GUNICORN_500,
+    headers: [['Connection', 'close'], ['Content-Type', 'text/html'], ['Content-Length', String(GUNICORN_500.length)]],
+  };
 }
 
 /**
@@ -228,13 +172,16 @@ export const requestHooks = [];
  */
 export const connectHooks = [];
 
-/** Запрос к адресу: {code, headers, body} или {error: [номер, текст]}. */
-function request(fs, target, method, path) {
+/**
+ * Запрос к адресу сервера: {code, headers, body, reason?, delay?} | {error: [номер, текст]} | {close}.
+ * req: {method, path, hostHeader, headers, body: {size} | null}.
+ */
+export function httpRequest(fs, target, req) {
   const state = systemState(fs);
   const proc = listenerFor(state, target);
   if (proc?.container) {
     for (const hook of requestHooks) {
-      const answer = hook(fs, proc, { ...target, method, path });
+      const answer = hook(fs, proc, { ...target, ...req });
       if (answer) return answer;
     }
   }
@@ -244,11 +191,42 @@ function request(fs, target, method, path) {
       ? [7, `Failed to connect to ${target.host} port ${target.port} after 0 ms: Could not connect to server`]
       : [7, `Failed to connect to ${where} after 0 ms: Couldn't connect to server`] };
   }
-  if (proc.comm === 'nginx') return nginxResponse(fs, state, proc, { ...target, method, path });
-  if (proc.comm === 'gunicorn' || /runserver/.test(proc.cmd)) return appResponse(proc, path);
+  if (proc.comm === 'nginx') {
+    const client = target.ip === '::1' ? '::1' : target.ip === SERVER_IP ? SERVER_IP : '127.0.0.1';
+    const host = req.hostHeader ?? `${target.host ?? 'localhost'}${target.port === 80 ? '' : `:${target.port}`}`;
+    return nginxEngine().respond(fs, proc, {
+      method: req.method, uri: req.path, host, port: target.port ?? 80, ip: target.ip ?? '127.0.0.1',
+      client, body: req.body ?? null, headers: req.headers ?? {},
+    });
+  }
+  if (proc.comm === 'gunicorn' || /runserver/.test(proc.cmd)) return appAnswer(fs, proc, req.path);
   if (proc.comm === 'postgres') return { error: [52, 'Empty reply from server'] };
   return { error: [1, 'Received HTTP/0.9 when not allowed'] };
 }
+
+/** Имя → IP: localhost и имя сервера, /etc/hosts, домены из server_name nginx (DNS «смотрит» на сервер). */
+function resolveName(fs, host) {
+  if (LOCAL.has(host)) return LOCAL.get(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return host;
+  const hosts = fs.as('root', () => {
+    try {
+      return fs.readFile('/etc/hosts');
+    } catch (e) {
+      return '';
+    }
+  });
+  for (const line of hosts.split('\n')) {
+    const [ip, ...names] = line.replace(/#.*/, '').trim().split(/\s+/);
+    if (ip && names.includes(host)) return LOCAL.get(ip) ?? ip;
+  }
+  const master = systemState(fs).procs.find((proc) => proc.unit === 'nginx' && proc.main);
+  const names = (master?.nginx?.servers ?? []).flatMap((server) => server.names ?? []);
+  return host.includes('.') && names.includes(host.toLowerCase()) ? SERVER_IP : null;
+}
+
+// curl знает типы только этих файлов (-F file=@…), остальное — application/octet-stream
+const CURL_TYPES = { gif: 'image/gif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', svg: 'image/svg+xml', txt: 'text/plain', htm: 'text/html', html: 'text/html', pdf: 'application/pdf', xml: 'application/xml' };
+const BOUNDARY = 46;
 
 // --- curl ---
 
@@ -256,17 +234,23 @@ export const curl = {
   help: `curl адрес — HTTP-запрос (учебный сервер: только он сам, без интернета).
   curl http://localhost/           тело ответа
   curl -I http://localhost/        только заголовки
-  curl -i …   заголовки и тело;  -v  подробно;  -s  тихо;  -L  идти по редиректам
+  curl -i …   заголовки и тело;  -v  подробно;  -s  тихо;  -L  идти по редиректам (--max-redirs N)
   curl -o файл …   сохранить тело в файл;  -w '%{http_code}'  вывести код ответа
+  curl -H 'Host: shop.example' …   свой заголовок
+  curl -F file=@photo.jpg …        отправить файл формой;  --data-binary @файл  — файл как есть
   curl --unix-socket /run/gunicorn.sock http://localhost/   через unix-сокет`,
   run(ctx) {
-    const opts = { method: 'GET', head: false, include: false, verbose: false, follow: false, fail: false };
+    const opts = { method: null, head: false, include: false, verbose: false, follow: false, fail: false, maxRedirs: 50 };
     let url = null;
     let output = null;
     let write = null;
     let socket = null;
     let hostHeader = null;
+    const headers = {};
+    const form = [];
+    const data = [];
     const args = [...ctx.args];
+    const usage = (option) => ({ out: '', err: `curl: option ${option}: error encountered when reading a file\ncurl: try 'curl --help' or 'curl --manual' for more information\n`, code: 26 });
     for (let i = 0; i < args.length; i += 1) {
       const arg = args[i];
       if (arg === '-I' || arg === '--head') opts.head = true;
@@ -274,14 +258,18 @@ export const curl = {
       else if (arg === '-v' || arg === '--verbose') opts.verbose = true;
       else if (arg === '-L' || arg === '--location') opts.follow = true;
       else if (arg === '-f' || arg === '--fail') opts.fail = true;
+      else if (arg === '-s' || arg === '--silent' || arg === '-S' || arg === '--show-error' || arg === '-k' || arg === '--insecure' || arg === '--compressed') continue;
       else if (arg === '-o' || arg === '--output') output = args[(i += 1)];
       else if (arg === '-w' || arg === '--write-out') write = args[(i += 1)];
+      else if (arg === '--max-redirs') opts.maxRedirs = Number(args[(i += 1)]);
       else if (arg === '-X' || arg === '--request') opts.method = (args[(i += 1)] ?? 'GET').toUpperCase();
       else if (arg === '-H' || arg === '--header') {
-        // Host: shop.example — для выбора сайта nginx по server_name
-        const header = /^\s*host\s*:\s*(\S+)/i.exec(args[(i += 1)] ?? '');
-        if (header) hostHeader = header[1].replace(/:\d+$/, '');
-      } else if (arg === '-d' || arg === '--data' || arg === '-A') i += 1;
+        const header = /^\s*([^:]+?)\s*:\s*(.*)$/.exec(args[(i += 1)] ?? '');
+        if (header && /^host$/i.test(header[1])) hostHeader = header[2];
+        else if (header) headers[header[1]] = header[2];
+      } else if (arg === '-F' || arg === '--form') form.push(args[(i += 1)] ?? '');
+      else if (['-d', '--data', '--data-binary', '--data-raw', '--data-urlencode', '--data-ascii'].includes(arg)) data.push([arg, args[(i += 1)] ?? '']);
+      else if (arg === '-A' || arg === '--user-agent' || arg === '-e' || arg === '--referer' || arg === '-u' || arg === '-b' || arg === '--cookie' || arg === '-m' || arg === '--max-time') i += 1;
       else if (arg === '--unix-socket') socket = args[(i += 1)];
       else if (/^-[sSfLiIvk]+$/.test(arg)) {
         if (arg.includes('I')) opts.head = true;
@@ -293,24 +281,89 @@ export const curl = {
       else url = arg;
     }
     if (!url) return fail("curl: try 'curl --help' or 'curl --manual' for more information\n", 2);
-    if (opts.head) opts.method = 'HEAD';
+
+    // тело запроса: размер, как у curl (форма — граница 46 символов и заголовки частей)
+    const readLocal = (name) => ctx.fs.as(ctx.fs.user, () => {
+      try {
+        const path = normalize(name, ctx.sh.cwd);
+        const node = ctx.fs.lookup(path);
+        if (node.type === 'dir') return null;
+        return { text: ctx.fs.readFile(path), size: node.size };
+      } catch (e) {
+        if (e instanceof FsError) return null;
+        throw e;
+      }
+    });
+    let body = null;
+    if (form.length) {
+      let size = BOUNDARY + 6;
+      for (const item of form) {
+        const eq = item.indexOf('=');
+        const name = item.slice(0, eq);
+        const value = item.slice(eq + 1);
+        let disposition = `Content-Disposition: form-data; name="${name}"`;
+        let length;
+        if (value.startsWith('@') || value.startsWith('<')) {
+          const [file, ...params] = value.slice(1).split(';');
+          const found = readLocal(file);
+          if (!found) return { out: '', err: 'curl: (26) Failed to open/read local data from file/application\n', code: 26 };
+          const type = params.find((param) => param.startsWith('type='))?.slice(5)
+            ?? CURL_TYPES[/\.([^./]+)$/.exec(file)?.[1]?.toLowerCase()] ?? 'application/octet-stream';
+          if (value.startsWith('@')) {
+            disposition += `; filename="${file.split('/').pop()}"`;
+            size += `Content-Type: ${type}`.length + 2;
+          }
+          length = found.size;
+        } else {
+          length = utf8(value);
+        }
+        size += BOUNDARY + 4 + disposition.length + 2 + 2 + length + 2;
+      }
+      body = { size, kind: 'form' };
+    } else if (data.length) {
+      let size = 0;
+      for (const [option, value] of data) {
+        if (value.startsWith('@') && option !== '--data-raw') {
+          const found = readLocal(value.slice(1));
+          if (!found) {
+            const result = usage(option);
+            return opts.verbose || !ctx.args.some((item) => /^-[a-zA-Z]*s/.test(item) || item === '--silent')
+              ? { ...result, err: `curl: Failed to open ${value.slice(1)}\n${result.err}` } : result;
+          }
+          size += option === '--data-binary' ? found.size : utf8(found.text.replace(/[\r\n]/g, ''));
+        } else {
+          size += utf8(value);
+        }
+      }
+      size += data.length - 1;
+      body = { size, kind: 'data' };
+    }
+    opts.method ??= opts.head ? 'HEAD' : body ? 'POST' : 'GET';
+
     let err = '';
     let out = '';
     let current = url;
-    for (let hop = 0; hop < 5; hop += 1) {
-      const match = /^(?:(https?):\/\/)?([^/:]+|\[[^\]]+\])(?::(\d+))?(\/.*)?$/.exec(current);
+    let currentHost = null;
+    for (let hop = 0; ; hop += 1) {
+      const match = /^(?:(https?):\/\/)?([^/:?]+|\[[^\]]+\])(?::(\d+))?([/?].*)?$/.exec(current);
       if (!match) return fail(`curl: (3) URL rejected: Malformed input to a URL function\n`, 3);
-      const [, scheme = 'http', host, portText, path = '/'] = match;
+      const [, scheme = 'http', host, portText] = match;
+      let path = match[4] ?? '/';
+      if (path.startsWith('?')) path = `/${path}`;
       const port = Number(portText ?? (scheme === 'https' ? 443 : 80));
+      // свой Host (-H) — только для первого адреса и редиректов на тот же адрес
+      if (currentHost !== null && currentHost !== host) hostHeader = null;
+      currentHost = host;
       // адрес контейнера Docker (имя в сети, 172.17.0.2, localhost внутри контейнера)
       const hooked = socket ? null
-        : connectHooks.reduce((found, hook) => found ?? hook(ctx, { host, port, method: opts.method, path, hostHeader }), null);
+        : connectHooks.reduce((found, hook) => found ?? hook(ctx, { host, port, method: opts.method, path, hostHeader, headers, body }), null);
       if (hooked?.unresolved) return { out, err: `${err}curl: (6) Could not resolve host: ${host}\n`, code: 6 };
-      const ip = hooked?.ip ?? LOCAL.get(host);
+      const ip = hooked?.ip ?? resolveName(ctx.fs, host);
       if (!socket && !ip) return { out, err: `${err}curl: (6) Could not resolve host: ${host}\n`, code: 6 };
-      const target = socket ? { unix: socket, host, port, hostHeader } : { host, ip, port, hostHeader };
+      const target = socket ? { unix: socket, host, port } : { host, ip, port };
+      const sentHost = hostHeader ?? `${host}${port === (scheme === 'https' ? 443 : 80) ? '' : `:${port}`}`;
       if (opts.verbose) err += `*   Trying ${socket ?? `${ip}:${port}`}...\n`;
-      const ask = () => (hooked ? hooked.answer() : request(ctx.fs, target, opts.method, path));
+      const ask = () => (hooked ? hooked.answer() : httpRequest(ctx.fs, target, { method: opts.method, path, hostHeader: sentHost, headers, body }));
       if (scheme === 'https' && !socket) {
         const answer = ask();
         if (answer.error) return { out, err: `${err}curl: (${answer.error[0]}) ${answer.error[1]}\n`, code: answer.error[0] };
@@ -318,38 +371,47 @@ export const curl = {
       }
       const answer = ask();
       if (answer.error) return { out, err: `${err}curl: (${answer.error[0]}) ${answer.error[1]}\n`, code: answer.error[0] };
-      const status = `HTTP/1.1 ${answer.code} ${STATUS_TEXT[answer.code] ?? ''}`.trimEnd();
+      if (answer.close) return { out, err: `${err}curl: (52) Empty reply from server\n`, code: 52 };
+      // прямой запрос к приложению: curl ждёт, пока оно «думает»
+      if (answer.delay) advanceClock(answer.delay);
+      const status = `HTTP/1.1 ${answer.code} ${answer.reason ?? STATUS_TEXT[answer.code] ?? ''}`.trimEnd();
       const headerText = [status, ...answer.headers.map(([name, value]) => `${name}: ${value}`)].join('\n');
       if (opts.verbose) {
-        err += `* Connected to ${host} (${socket ?? ip}) port ${port}\n> ${opts.method} ${path} HTTP/1.1\n> Host: ${host}${port === 80 ? '' : `:${port}`}\n> User-Agent: curl/8.5.0\n> Accept: */*\n>\n`;
+        err += `* Connected to ${host} (${socket ?? ip}) port ${port}\n> ${opts.method} ${path} HTTP/1.1\n> Host: ${sentHost}\n> User-Agent: curl/8.5.0\n> Accept: */*\n`;
+        err += `${Object.entries(headers).map(([name, value]) => `> ${name}: ${value}\n`).join('')}>\n`;
         err += `${headerText.split('\n').map((line) => `< ${line}`).join('\n')}\n<\n`;
       }
       const location = answer.headers.find(([name]) => name === 'Location')?.[1];
       if (opts.follow && location && answer.code >= 300 && answer.code < 400) {
         if (opts.include || opts.head) out += `${headerText}\n\n`;
+        if (hop >= opts.maxRedirs) return { out, err: `${err}curl: (47) Maximum (${opts.maxRedirs}) redirects followed\n`, code: 47 };
         current = location.startsWith('/') ? `${scheme}://${host}${portText ? `:${portText}` : ''}${location}` : location;
+        // 301/302/303 после POST — дальше GET без тела, как у curl
+        if ([301, 302, 303].includes(answer.code) && opts.method === 'POST') {
+          opts.method = 'GET';
+          body = null;
+        }
         continue;
       }
       if (opts.fail && answer.code >= 400) {
         return { out, err: `${err}curl: (22) The requested URL returned error: ${answer.code}\n`, code: 22 };
       }
-      let body = opts.method === 'HEAD' ? '' : answer.body;
-      if (opts.head || opts.include) body = `${headerText}\n\n${body}`;
+      let text = opts.method === 'HEAD' ? '' : answer.body;
+      if (opts.head || opts.include) text = `${headerText}\n\n${text}`;
       if (output) {
         try {
-          ctx.fs.writeFile(normalize(output, ctx.sh.cwd), body);
+          ctx.fs.writeFile(normalize(output, ctx.sh.cwd), text);
         } catch (e) {
           if (!(e instanceof FsError)) throw e;
           return { out, err: `${err}curl: (23) Failure writing output to destination\n`, code: 23 };
         }
       } else {
-        out += body;
+        out += text;
       }
-      if (write) out += write.replace(/%\{http_code\}/g, String(answer.code)).replace(/\\n/g, '\n');
+      if (write) out += write.replace(/%\{http_code\}/g, String(answer.code)).replace(/%\{size_upload\}/g, String(body?.size ?? 0)).replace(/\\n/g, '\n');
       if (opts.verbose) err += `* Connection #0 to host ${host} left intact\n`;
       return { out, err, code: 0 };
     }
-    return { out, err: `${err}curl: (47) Maximum (5) redirects followed\n`, code: 47 };
   },
 };
 

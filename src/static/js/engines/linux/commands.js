@@ -626,11 +626,17 @@ const grep = {
   -c   только число найденных строк
   -v   строки БЕЗ шаблона
   -r   искать во всех файлах папки
+  -A N, -B N, -C N   ещё N строк после, до, вокруг найденной (grep -A3 location конфиг)
 Шаблон — регулярное выражение: grep "ERROR" app.log`,
   run(ctx) {
-    const parsed = options('grep', ctx.args, { flags: 'invcrRlE' });
+    const parsed = options('grep', ctx.args, { flags: 'invcrRlE', values: 'ABC' });
     if (parsed.error) return parsed.error;
     const { opts } = parsed;
+    for (const key of ['A', 'B', 'C']) {
+      if (opts[key] !== undefined && !/^\d+$/.test(opts[key])) return fail(`grep: ${opts[key]}: invalid context length argument\n`, 2);
+    }
+    const after = Number(opts.A ?? opts.C ?? 0);
+    const before = Number(opts.B ?? opts.C ?? 0);
     const [pattern, ...paths] = parsed.operands;
     if (pattern === undefined) return fail("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n", 2);
     let regex;
@@ -657,6 +663,7 @@ const grep = {
       });
     }
     const prefix = files.length > 1 || recursive;
+    const groups = [];   // -A/-B/-C: группы строк (null — конец файла: между файлами тоже «--»)
     let found = false;
     let code = 0;
     let out = '';
@@ -679,14 +686,32 @@ const grep = {
         continue;
       }
       const name = path === '-' ? '(standard input)' : path;
-      const matched = lines(text).map((line, i) => [line, i + 1])
+      const all = lines(text);
+      const matched = all.map((line, i) => [line, i + 1])
         .filter(([line]) => regex.test(line) !== Boolean(opts.v));
       if (matched.length) found = true;
       if (opts.c) out += `${prefix ? `${name}:` : ''}${matched.length}\n`;
       else if (opts.l) out += matched.length ? `${name}\n` : '';
-      else {
+      else if (after || before) {
+        // как GNU grep: найденные — «:», строки вокруг — «-», разрывы между группами — «--»
+        const hits = new Set(matched.map(([, n]) => n));
+        const shown = new Set();
+        for (const n of hits) for (let k = Math.max(1, n - before); k <= Math.min(all.length, n + after); k += 1) shown.add(k);
+        let last = 0;
+        for (const n of [...shown].sort((a, b) => a - b)) {
+          if (last && n > last + 1) groups.push('--');
+          const sep = hits.has(n) ? ':' : '-';
+          groups.push(`${prefix ? `${name}${sep}` : ''}${opts.n ? `${n}${sep}` : ''}${all[n - 1]}`);
+          last = n;
+        }
+        if (groups.length && groups.at(-1) !== '--') groups.push(null);
+      } else {
         out += joinLines(matched.map(([line, n]) => `${prefix ? `${name}:` : ''}${opts.n ? `${n}:` : ''}${line}`));
       }
+    }
+    if (groups.length) {
+      const items = groups.filter((item, k) => item !== null || k < groups.length - 1).map((item) => item ?? '--');
+      out += joinLines(items.filter((item, k) => !(item === '--' && items[k - 1] === '--')));
     }
     return { out, err, code: code || (found ? 0 : 1) };
   },

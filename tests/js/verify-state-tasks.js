@@ -7,6 +7,7 @@
 import { verifyGitTask } from '../../src/static/js/engines/git/checker.js';
 import { verifyTask, verifyTaskAsync } from '../../src/static/js/engines/linux/checker.js';
 import { lineNeedsDocker, loadDocker, taskNeedsDocker } from '../../src/static/js/engines/linux/docker-loader.js';
+import '../../src/static/js/engines/nginx/index.js';   // учебный nginx — модуль грузится лениво, в тестах сразу
 
 const needsDocker = (task) => taskNeedsDocker(task.setup, task.rules)
   || task.solution.split('\n').some((line) => lineNeedsDocker(line));

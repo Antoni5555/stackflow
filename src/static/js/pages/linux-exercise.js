@@ -3,6 +3,7 @@
 
 import { firstFailedRule, shellFromSetup } from '../engines/linux/checker.js';
 import { loadDocker, taskNeedsDocker } from '../engines/linux/docker-loader.js';
+import { loadNginx, taskNeedsNginx } from '../engines/linux/nginx-loader.js';
 import { HOME } from '../engines/linux/fs.js';
 import { linuxWorkspace } from '../linux-workspace.js';
 import { solved } from '../task-ui.js';
@@ -14,6 +15,8 @@ const alertEl = root.querySelector('[data-alert]');
 
 // задача курса Docker: учебный Docker нужен уже для setup и проверки
 if (taskNeedsDocker(exercise.setup, exercise.check.expect)) await loadDocker();
+// nginx в setup (сервис, конфиги) — учебный nginx нужен уже для запуска сервиса
+if (taskNeedsNginx(exercise.setup, exercise.check.expect)) await loadNginx();
 
 const workspace = linuxWorkspace(root, {
   makeShell: () => shellFromSetup(exercise.setup),
