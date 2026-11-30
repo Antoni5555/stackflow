@@ -329,3 +329,31 @@ describe('сеть: ss, curl через nginx, ping, ssh', () => {
     assert.equal(run(sh, 'ssh deploy@1.2.3.4').code, 255);
   });
 });
+
+describe('unix-сокет gunicorn', () => {
+  const unit = (extra) => `[Unit]\nDescription=gunicorn\n[Service]\nUser=shop\nGroup=www-data\n${extra}WorkingDirectory=/srv/shop\nExecStart=/srv/shop/venv/bin/gunicorn --workers 2 --bind unix:/run/gunicorn/gunicorn.sock config.wsgi:application\n[Install]\nWantedBy=multi-user.target\n`;
+  const sockShell = (extra) => shell({
+    files: {
+      '/etc/systemd/system/gunicorn.service': { content: unit(extra), owner: 'root' },
+      '/srv/shop/venv/bin/gunicorn': { content: '#!/srv/shop/venv/bin/python3\n', mode: '755' },
+    },
+    services: { gunicorn: { active: true } },
+  });
+
+  it('RuntimeDirectory: файл сокета srwxrwxrwx, ss -xl; остановка — сокет и папка удаляются', () => {
+    const sh = sockShell('RuntimeDirectory=gunicorn\n');
+    assert.match(run(sh, 'ls -l /run/gunicorn/').out, /^total 0\nsrwxrwxrwx 1 shop www-data 0 .* gunicorn\.sock\n$/);
+    assert.match(run(sh, 'ss -xl').out, /^Netid State {2}Recv-Q Send-Q +Local Address:Port Peer Address:Port Process\nu_str LISTEN 0 {6}2048 {3}\/run\/gunicorn\/gunicorn\.sock \d+ \* 0\n$/);
+    assert.match(run(sh, 'sudo ss -xlp').out, /users:\(\("gunicorn",pid=\d+,fd=5\),\("gunicorn",pid=\d+,fd=5\),\("gunicorn",pid=\d+,fd=5\)\)/);
+    run(sh, 'sudo systemctl stop gunicorn');
+    assert.match(run(sh, 'ls /run/gunicorn').err, /No such file or directory/);
+  });
+
+  it('папки сокета нет — Gunicorn не стартует (connection … failed ×5, Can\'t connect)', () => {
+    const sh = sockShell('');
+    assert.equal(run(sh, 'systemctl is-active gunicorn').out, 'failed\n');
+    const journal = run(sh, 'sudo journalctl -u gunicorn').out;
+    assert.equal(journal.match(/\[ERROR\] connection to \/run\/gunicorn\/gunicorn\.sock failed: \[Errno 2\] No such file or directory/g).length, 5);
+    assert.match(journal, /\[ERROR\] Can't connect to \/run\/gunicorn\/gunicorn\.sock\n.*Main process exited, code=exited, status=1\/FAILURE/);
+  });
+});

@@ -142,7 +142,13 @@ export function tokenize(text) {
         chunk = '';
       };
       while (j < text.length && text[j] !== '"') {
-        if (text[j] === '\\' && '"\\$`'.includes(text[j + 1])) {
+        if (text[j] === '\\' && (text[j + 1] === '$' || text[j + 1] === '`')) {
+          // \$ и \` в двойных кавычках — сам символ, без подстановки (как в bash)
+          flush();
+          push({ text: text[j + 1], quote: "'" });
+          pushed = true;
+          j += 2;
+        } else if (text[j] === '\\' && '"\\'.includes(text[j + 1])) {
           chunk += text[j + 1];
           j += 2;
         } else if (text.startsWith('$(', j)) {

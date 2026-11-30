@@ -30,12 +30,14 @@ export const ss = {
   help: `ss — сетевые соединения и порты.
   ss -tlnp   какие программы слушают TCP-порты (t — TCP, l — слушают, n — числа, p — процессы)
   ss -tuln   TCP и UDP
+  ss -xlp    unix-сокеты (gunicorn через /run/gunicorn/gunicorn.sock)
 Процессы чужих пользователей видно только с sudo.`,
   run(ctx) {
     const flags = ctx.args.filter((arg) => arg.startsWith('-')).join('').replace(/-/g, '');
     const want = {
-      tcp: flags.includes('t') || !flags.includes('u'),
+      tcp: flags.includes('t') || (!flags.includes('u') && !flags.includes('x')),
       udp: flags.includes('u'),
+      unix: flags.includes('x'),
       listening: flags.includes('l') || flags.includes('a'),
       numeric: flags.includes('n'),
       processes: flags.includes('p'),
@@ -46,7 +48,10 @@ export const ss = {
     for (const proc of state.procs.filter((item) => item.listen?.length)) {
       for (const address of proc.listen) {
         const parsed = parseAddress(address);
-        if (parsed.unix) continue;
+        if (parsed.unix) {
+          if (want.unix) rows.push({ proto: 'u_str', state: 'LISTEN', parsed, proc });
+          continue;
+        }
         const udp = proc.comm === 'systemd-resolve';
         if (udp && want.udp) rows.push({ proto: 'udp', state: 'UNCONN', parsed, proc });
         if (want.tcp) rows.push({ proto: 'tcp', state: 'LISTEN', parsed, proc });
@@ -67,13 +72,17 @@ export const ss = {
       const owners = proc.unit ? sharing(proc).reverse() : [proc];
       return `users:(${owners.map((item) => `("${item.comm}",pid=${item.pid},fd=${proc.comm === 'nginx' ? 6 : 5})`).join(',')})`;
     };
+    const netid = want.udp || want.unix;
+    // unix-сокет: путь и номер inode, собеседник «* 0»; в выводе — первыми, как у ss
+    const inode = (path) => String(4500000 + [...path].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) % 99991, 7));
     const table = visible
-      .sort((a, b) => a.parsed.port - b.parsed.port || a.parsed.host.localeCompare(b.parsed.host))
+      .sort((a, b) => Number(Boolean(b.parsed.unix)) - Number(Boolean(a.parsed.unix)) || a.parsed.port - b.parsed.port || a.parsed.host.localeCompare(b.parsed.host))
       .map(({ proto, state: st, parsed, proc }) => [
-        ...(want.udp ? [proto] : []), st, '0', String(BACKLOG[proc.comm] ?? 128),
-        `${host(parsed.host)}:${port(parsed.port)}`, parsed.host === '[::]' ? '*:*' : '0.0.0.0:*', users(proc),
+        ...(netid ? [proto] : []), st, '0', String(BACKLOG[proc.comm] ?? 128),
+        parsed.unix ? `${parsed.unix} ${inode(parsed.unix)}` : `${host(parsed.host)}:${port(parsed.port)}`,
+        parsed.unix ? '* 0' : parsed.host === '[::]' ? '*:*' : '0.0.0.0:*', users(proc),
       ]);
-    const head = [...(want.udp ? ['Netid'] : []), 'State', 'Recv-Q', 'Send-Q', 'Local Address:Port', 'Peer Address:Port', 'Process'];
+    const head = [...(netid ? ['Netid'] : []), 'State', 'Recv-Q', 'Send-Q', 'Local Address:Port', 'Peer Address:Port', 'Process'];
     const all = [head, ...table];
     const widths = head.map((_, col) => Math.max(...all.map((row) => row[col].length)));
     const local = head.indexOf('Local Address:Port');

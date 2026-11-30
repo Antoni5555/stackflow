@@ -292,7 +292,7 @@ describe('nginx в контейнере (1.27.5) и ленивая загруз�
 
 // --- шаг 2: что видит приложение (Н3), upstream, log_format (Н11) ---
 
-const unit = (name, bind) => `[Unit]\nDescription=${name}\n[Service]\nUser=shop\nWorkingDirectory=/srv/shop\nExecStart=/srv/shop/venv/bin/gunicorn --workers 1 --bind ${bind} config.wsgi:application\n[Install]\nWantedBy=multi-user.target\n`;
+const unit = (name, bind) => `[Unit]\nDescription=${name}\n[Service]\nUser=shop\nRuntimeDirectory=${name}\nWorkingDirectory=/srv/shop\nExecStart=/srv/shop/venv/bin/gunicorn --workers 1 --bind ${bind} config.wsgi:application\n[Install]\nWantedBy=multi-user.target\n`;
 const PROXY = `log_format timing '$remote_addr "$request" $status rt=$request_time urt=$upstream_response_time ua=$upstream_addr us=$upstream_status xff=$http_x_forwarded_for';
 upstream app {
     server 127.0.0.1:8000;
@@ -306,7 +306,7 @@ server {
     location / { proxy_pass http://app; }
     location /plain/ { proxy_pass http://127.0.0.1:8000/debug/headers/; }
     location /params/ { include proxy_params; proxy_pass http://127.0.0.1:8000/debug/headers/; }
-    location /sock/ { include proxy_params; proxy_pass http://unix:/run/gunicorn.sock:/debug/headers/; }
+    location /sock/ { include proxy_params; proxy_pass http://unix:/run/g1/gunicorn.sock:/debug/headers/; }
     location /host/ { proxy_set_header Host $host; proxy_pass http://127.0.0.1:8000/debug/headers/; }
 }
 `;
@@ -314,7 +314,7 @@ function proxied() {
   return shellFromSetup({
     files: {
       '/etc/nginx/sites-available/shop': PROXY,
-      '/etc/systemd/system/gunicorn.service': { content: unit('g1', '127.0.0.1:8000 --bind unix:/run/gunicorn.sock'), owner: 'root' },
+      '/etc/systemd/system/gunicorn.service': { content: unit('g1', '127.0.0.1:8000 --bind unix:/run/g1/gunicorn.sock'), owner: 'root' },
       '/etc/systemd/system/gunicorn2.service': { content: unit('g2', '127.0.0.1:8001'), owner: 'root' },
       '/srv/shop/venv/bin/gunicorn': { content: '#!/srv/shop/venv/bin/python3\n', mode: '755' },
     },

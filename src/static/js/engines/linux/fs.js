@@ -77,7 +77,7 @@ export class VirtualFS {
     this.user = 'shop';
     // Скелет сервера: системные папки — root, домашняя — shop
     for (const dir of ['/bin', '/etc', '/root', '/srv', '/usr/bin', '/usr/local/bin',
-      '/var/log', '/var/www', '/opt', '/dev']) {
+      '/var/log', '/var/www', '/opt', '/dev', '/run']) {
       this.mkdirAs(dir, 'root');
     }
     this.lookup('/root').mode = 0o700;

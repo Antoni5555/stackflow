@@ -172,6 +172,7 @@ function customSpec(service) {
     program: exec.split(/\s+/)[0] ?? '',
     user: svc.User ?? 'root',
     group: svc.Group,
+    runtime: svc.RuntimeDirectory,
     workdir: svc.WorkingDirectory,
     type: svc.Type ?? 'simple',
     restart: svc.Restart ?? 'no',
@@ -216,6 +217,102 @@ function sameSocket(a, b) {
   const v6 = (host) => host.startsWith('[');
   if (v6(a.host) !== v6(b.host)) return false;
   return a.host === b.host || ANY.has(a.host) || ANY.has(b.host);
+}
+
+/** RuntimeDirectory=gunicorn — systemd создаёт /run/gunicorn (владелец — User) перед запуском. */
+function runtimeDir(fs, spec) {
+  if (!spec?.runtime) return;
+  for (const name of spec.runtime.split(/\s+/).filter(Boolean)) {
+    fs.as('root', () => {
+      fs.mkdirAs(`/run/${name}`, spec.user, { mode: 0o755 });
+    });
+  }
+}
+
+function removeRuntimeDir(fs, spec) {
+  if (!spec?.runtime) return;
+  for (const name of spec.runtime.split(/\s+/).filter(Boolean)) {
+    fs.as('root', () => {
+      if (fs.exists(`/run/${name}`)) fs.remove(`/run/${name}`, { recursive: true });
+    });
+  }
+}
+
+/**
+ * unix-сокет gunicorn: папки нет или нет прав — 5 раз «connection to … failed», потом
+ * «Can't connect to …» (как Gunicorn 23). → [строки журнала, статус] или null.
+ */
+function socketProblem(fs, state, service, processes, time) {
+  const spec = customSpec(service);
+  // /run есть на любом сервере; в песочницах прошлых версий тренажёра его могло не быть
+  fs.as('root', () => {
+    if (!fs.exists('/run')) fs.mkdirAs('/run', 'root');
+  });
+  runtimeDir(fs, spec);
+  const main = processes.find((proc) => proc.main);
+  if (main?.comm !== 'gunicorn') return null;
+  for (const address of main.listen ?? []) {
+    const { unix } = parseAddress(address);
+    if (!unix) continue;
+    const dir = dirname(unix);
+    const why = fs.as('root', () => {
+      try {
+        const node = fs.lookup(dir);
+        if (node.type !== 'dir') return '[Errno 20] Not a directory';
+      } catch (e) {
+        if (e instanceof FsError) return '[Errno 2] No such file or directory';
+        throw e;
+      }
+      return null;
+    }) ?? fs.as(spec.user, () => {
+      try {
+        const node = fs.lookup(dir);
+        return fs.can(node, 'w') && fs.can(node, 'x') ? null : '[Errno 13] Permission denied';
+      } catch (e) {
+        if (e instanceof FsError) return '[Errno 13] Permission denied';
+        throw e;
+      }
+    });
+    if (!why) continue;
+    const unit = `${service.name}.service`;
+    const pid = state.nextPid;
+    state.nextPid += 1;
+    service.record.failedPid = pid;
+    // в журнале строки идут по порядку записи: повторы раз в секунду — в тексте строк gunicorn
+    const line = (text, at = time) => log(state, unit, `${gunicornTime(at)} [${pid}] ${text}`, { source: `gunicorn[${pid}]`, time });
+    line('[INFO] Starting gunicorn 23.0.0');
+    for (let k = 0; k < 5; k += 1) line(`[ERROR] connection to ${unix} failed: ${why}`, time + k * 1000);
+    line(`[ERROR] Can't connect to ${unix}`, time + 5000);
+    return [[], '1/FAILURE'];
+  }
+  return null;
+}
+
+/** Файлы unix-сокетов работающего gunicorn: srwxrwxrwx, владелец — пользователь сервиса. */
+function createSockets(fs, main, spec) {
+  for (const address of main?.listen ?? []) {
+    const { unix } = parseAddress(address);
+    if (!unix) continue;
+    fs.as('root', () => {
+      try {
+        if (fs.exists(unix, { follow: false })) fs.remove(unix);   // старый сокет после kill -9
+        const node = fs.createFile(unix, { content: '', size: 0 });
+        Object.assign(node, { special: 'socket', mode: 0o777, owner: main.user, group: spec?.group ?? main.user });
+      } catch (e) {
+        if (!(e instanceof FsError)) throw e;
+      }
+    });
+  }
+}
+
+function removeSockets(fs, main) {
+  for (const address of main?.listen ?? []) {
+    const { unix } = parseAddress(address);
+    if (!unix) continue;
+    fs.as('root', () => {
+      if (fs.exists(unix, { follow: false })) fs.remove(unix);
+    });
+  }
 }
 
 /** Порт уже занят другим процессом — сервис не запустится. [строки журнала, статус] или null. */
@@ -418,6 +515,7 @@ function startService(fs, service, time = now()) {
     nginx.nginx = nginxModel;
     nginx.listen = nginxEngine().listenOf(nginxModel);
   }
+  if (!problem && service.custom) problem = socketProblem(fs, state, service, processes, time);
   if (!problem) problem = portProblem(state, service, processes, time);
   if (problem) {
     const [lines, status] = problem;
@@ -429,6 +527,7 @@ function startService(fs, service, time = now()) {
     return { ok: false };
   }
   const started = processes.map((proc) => spawn(state, { ...proc, unit: service.name, started: time }));
+  createSockets(fs, started.find((proc) => proc.main), service.custom ? customSpec(service) : null);
   const main = started.find((proc) => proc.main);
   for (const proc of started.filter((item) => item.worker)) proc.ppid = main.pid;
   if (main.comm === 'gunicorn') gunicornBoot(state, unit, main, started.filter((proc) => proc.worker), time);
@@ -443,6 +542,9 @@ function stopService(fs, service, { quiet = false } = {}) {
   const unit = `${service.name}.service`;
   const desc = description(service);
   const wasActive = procsOf(state, service.name).length > 0;
+  // остановка чистая: gunicorn удаляет свой сокет, systemd — RuntimeDirectory
+  removeSockets(fs, procsOf(state, service.name).find((proc) => proc.main));
+  if (service.custom) removeRuntimeDir(fs, customSpec(service));
   killProcs(state, service.name);
   if (wasActive && !quiet) {
     log(state, unit, `Stopping ${unit} - ${desc}...`);
@@ -824,6 +926,7 @@ function signalProcess(fs, proc, signal, prefix) {
     }
     return '';
   }
+  if (signal !== 9) removeSockets(fs, procsOf(state, proc.unit).find((item) => item.main));
   killProcs(state, proc.unit);
   const restart = service.packaged ? service.packaged.restart ?? 'no' : customSpec(service).restart;
   if (signal === 9) {

@@ -130,7 +130,7 @@ function formatDate(ms) {
 
 /** Права в виде drwxr-xr-x. */
 export function modeString(node) {
-  const type = { dir: 'd', link: 'l', file: '-' }[node.type];
+  const type = node.special === 'socket' ? 's' : node.special === 'null' ? 'c' : { dir: 'd', link: 'l', file: '-' }[node.type];
   let text = '';
   for (const shift of [6, 3, 0]) {
     const bits = (node.mode >> shift) & 7;

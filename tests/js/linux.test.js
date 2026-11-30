@@ -703,3 +703,12 @@ describe('ufw, grep -o, seq, учебный Django (шаг 3 учебного Ng
     assert.equal(run(sh, 'curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8000/upload/').out, '405');
   });
 });
+
+describe('кавычки: \\$ и \\` в двойных — сами символы (как в bash)', () => {
+  it('без подстановки', () => {
+    const sh = shell();
+    assert.equal(run(sh, 'x=5; echo "a\\$x b$x"').out, 'a$x b5\n');
+    assert.equal(run(sh, 'echo "cost: \\$10, \\$(date), \\`ls\\`"').out, 'cost: $10, $(date), `ls`\n');
+    assert.equal(run(sh, 'x=1; echo "${x}y \\${x}"').out, '1y ${x}\n');
+  });
+});
